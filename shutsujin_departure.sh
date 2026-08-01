@@ -83,6 +83,10 @@ log_war() {
     echo -e "\033[1;31m【戦】\033[0m $1"
 }
 
+log_warn() {
+    echo -e "\033[1;31m【警】\033[0m $1"
+}
+
 # OpenCode は複数プロセスを短時間に連続起動すると WSL2 上で SIGILL に
 # なることがあるため、OpenCode のときだけ起動間隔を少し空ける。
 opencode_startup_delay() {
@@ -370,24 +374,150 @@ if [ "$CLEAN_MODE" = true ]; then
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# inbox のFS判定（cmd_390: クローン間共有解消 — context/cmd390_design.md A節・B節）
+# ───────────────────────────────────────────────────────────────────────────────
+# 「許可リスト」ではなく「拒否リスト＋機能プローブ」を用いる。
+# stat -f -c %T は ext4 を "ext2/ext3" と返す罠があり、許可リスト方式は必ず偽になる（設計0-2）。
+# /mnt/c 等は fstype が "9p"/"v9fs" になる（設計0-1）。両方を拒否リストに含める。
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# 戻り値: 0=inotify動作確認, 1=動作せず, 2=判定不能（呼び出し側は安全側=非対応として扱う）
+_probe_inotify() {
+    local dir="$1" probe out rc pid
+    command -v inotifywait >/dev/null 2>&1 || return 2
+    probe="$(mktemp -d "${dir}/.inotify_probe.XXXXXX" 2>/dev/null)" || return 2
+    out="$(mktemp 2>/dev/null)" || { rmdir "$probe" 2>/dev/null; return 2; }
+    ( inotifywait -q -e create --timeout 3 --format '%f' "$probe" >"$out" 2>/dev/null ) &
+    pid=$!
+    sleep 0.3
+    : > "${probe}/probe_file"
+    wait "$pid" 2>/dev/null
+    [ -s "$out" ]
+    rc=$?
+    rm -f "${probe}/probe_file" "$out"
+    rmdir "$probe" 2>/dev/null
+    return "$rc"
+}
+
+# dir配下のfstypeを findmnt → /proc/mounts → stat magic の順にフォールバックして取得し、
+# 既知の非対応FSに一致すれば偽（=リンク方式）。一致しなければ機能プローブで最終判定する。
+_inbox_fs_supports_inotify() {
+    local dir="$1" fstype=""
+
+    if command -v findmnt >/dev/null 2>&1; then
+        fstype="$(findmnt -no FSTYPE --target "$dir" 2>/dev/null)"
+    fi
+    if [ -z "$fstype" ] && [ -r /proc/mounts ]; then
+        # 対象パスの物理絶対パスに対し、マウントポイントの最長前置一致を探す
+        local _target
+        _target="$(cd "$dir" 2>/dev/null && pwd -P)"
+        [ -n "$_target" ] && fstype="$(awk -v d="$_target" '
+            { if ((d == $2 || index(d, $2 "/") == 1) && length($2) > length(bestmp)) { bestmp=$2; besttype=$3 } }
+            END { print besttype }
+        ' /proc/mounts)"
+    fi
+    if [ -z "$fstype" ] && command -v stat >/dev/null 2>&1; then
+        fstype="$(stat -f -c %T "$dir" 2>/dev/null)"
+    fi
+
+    case "$fstype" in
+        9p|v9fs|drvfs|cifs|smbfs|smb3|nfs|nfs4|vboxsf|fuseblk|sshfs)
+            return 1
+            ;;
+    esac
+
+    _probe_inotify "$dir"
+    local rc=$?
+    if [ "$rc" -eq 2 ]; then
+        log_warn "  └─ inotify動作を判定不能（プローブ失敗）。安全側でリンク方式を採用します。"
+        return 1
+    fi
+    return "$rc"
+}
+
+# クローン識別子: 親ディレクトリ名 + フルパスSHA1先頭12桁
+# basenameのみでは同名クローン（例: organograms/multi-agent-shogun と直下の multi-agent-shogun）が
+# 衝突するため（設計0-3）、一意性はハッシュのみに依存させ、親ディレクトリ名は可読性のための接頭辞とする。
+_clone_slug() {
+    local root hash
+    root="$(cd "$SCRIPT_DIR" && pwd -P)"
+    hash="$(printf '%s' "$root" | sha1sum | cut -c1-12)"
+    printf '%s-%s' "$(basename "$(dirname "$root")")" "$hash"
+}
+
+# inbox 内に自クローン以外の絶対パスが含まれる場合に警告する（cmd_390 E節）。
+# STEP 6.6（inbox初期化・watcher起動）の直後に呼ぶこと。出陣を止めない（警告のみ・非致命）。
+_preflight_foreign_paths() {
+    local self hits=0
+    self="$(cd "$SCRIPT_DIR" && pwd -P)"
+    for f in "$SCRIPT_DIR"/queue/inbox/*.yaml; do
+        [ -f "$f" ] || continue
+        while IFS= read -r p; do
+            case "$p" in
+                "$self"|"$self"/*) : ;;
+                *) log_warn "  └─ 越境パス検出: $(basename "$f") → $p"; hits=$((hits+1)) ;;
+            esac
+        done < <(grep -oE '/[A-Za-z0-9_./-]*multi-agent-shogun[A-Za-z0-9_./-]*' "$f" 2>/dev/null | sort -u)
+    done
+    [ "$hits" -gt 0 ] && log_warn "  └─ 越境パス ${hits}件。docs/inbox_migration.md の手順で退避してください。"
+    return 0   # 常に成功（起動を止めない）
+}
+
+# CLAUDE.md更新後にAGENTS.mdの再生成を忘れる事故（cmd_392/cmd_393で複数回発生）を機械的に検知する
+# （cmd_393-C: 軍師の具申REC-393）。AGENTS.mdのmtimeがCLAUDE.mdより古ければ警告する。
+# _preflight_foreign_paths同様、出陣を止めない（警告のみ・非致命）。AGENTS.md不在時はスキップ。
+_preflight_agents_md_staleness() {
+    local claude_md="$SCRIPT_DIR/CLAUDE.md" agents_md="$SCRIPT_DIR/AGENTS.md"
+    [ -f "$claude_md" ] || return 0
+    [ -f "$agents_md" ] || return 0
+
+    local claude_mtime agents_mtime
+    claude_mtime="$(stat -c %Y "$claude_md" 2>/dev/null || stat -f %m "$claude_md" 2>/dev/null)"
+    agents_mtime="$(stat -c %Y "$agents_md" 2>/dev/null || stat -f %m "$agents_md" 2>/dev/null)"
+    [ -n "$claude_mtime" ] && [ -n "$agents_mtime" ] || return 0
+
+    if [ "$agents_mtime" -lt "$claude_mtime" ]; then
+        log_warn "  └─ AGENTS.mdが古い可能性があります。bash scripts/build_instructions.sh を実行してください"
+    fi
+    return 0   # 常に成功（起動を止めない）
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # STEP 2: キューディレクトリ確保 + リセット（--clean時のみリセット）
 # ═══════════════════════════════════════════════════════════════════════════════
 
 # queue ディレクトリが存在しない場合は作成（初回起動時に必要）
 [ -d ./queue/reports ] || mkdir -p ./queue/reports
 [ -d ./queue/tasks ] || mkdir -p ./queue/tasks
-# inbox はLinux FSにシンボリックリンク（WSL2の/mnt/c/ではinotifywaitが動かないため）
-# macOSではfswatch使用のためシンボリックリンク不要
-if [ "$(uname -s)" != "Darwin" ]; then
-    INBOX_LINUX_DIR="$HOME/.local/share/multi-agent-shogun/inbox"
-    mkdir -p "$INBOX_LINUX_DIR"  # 常に実行（べき等）— dangling symlink 防止
-    if [ ! -L ./queue/inbox ]; then
-        [ -d ./queue/inbox ] && cp ./queue/inbox/*.yaml "$INBOX_LINUX_DIR/" 2>/dev/null && rm -rf ./queue/inbox
-        ln -sf "$INBOX_LINUX_DIR" ./queue/inbox
-        log_info "  └─ inbox → Linux FS ($INBOX_LINUX_DIR) にシンボリックリンク作成"
-    fi
-else
+# inbox のFS判定 → 対応FSなら実体ディレクトリ、非対応FSならクローン別リンク（cmd_390）
+# 判定方式の詳細は context/cmd390_design.md A節・B節を参照。macOSはfswatch使用のため対象外。
+if [ "$(uname -s)" = "Darwin" ]; then
     [ -d ./queue/inbox ] || mkdir -p ./queue/inbox
+else
+    if _inbox_fs_supports_inotify "./queue"; then
+        # ── 対応FS: 実体ディレクトリ方式 ──
+        if [ -L ./queue/inbox ]; then
+            log_warn "  └─ queue/inbox は共有シンボリックリンクのままです（未移行）。"
+            log_warn "     移行手順書 docs/inbox_migration.md を参照し、家老承認のうえ移行してください。"
+        else
+            mkdir -p ./queue/inbox   # 実体ディレクトリ（べき等）
+            log_info "  └─ inbox: 実体ディレクトリ（inotify動作を確認）"
+        fi
+    else
+        # ── 非対応FS: リンク方式（ただしクローン別パス） ──
+        INBOX_LINUX_DIR="$HOME/.local/share/multi-agent-shogun/inbox-$(_clone_slug)"
+        mkdir -p "$INBOX_LINUX_DIR"  # 常に実行（べき等）— dangling symlink 防止
+        if [ -L ./queue/inbox ]; then
+            _cur="$(readlink ./queue/inbox)"
+            [ "$_cur" != "$INBOX_LINUX_DIR" ] && \
+                log_warn "  └─ 既存リンク先が共有パスです（$_cur）。移行手順書を参照してください。"
+        elif [ -d ./queue/inbox ]; then
+            log_warn "  └─ 実体ディレクトリが存在するためリンク化しません（退行防止）。"
+        else
+            ln -sfn "$INBOX_LINUX_DIR" ./queue/inbox
+            log_info "  └─ inbox → $INBOX_LINUX_DIR にリンク作成"
+        fi
+    fi
 fi
 
 if [ "$CLEAN_MODE" = true ]; then
@@ -937,6 +1067,14 @@ NINJA_EOF
     disown
 
     log_success "  └─ $((_ASHIGARU_COUNT + 3))エージェント分のinbox_watcher起動完了（将軍+家老+足軽${_ASHIGARU_COUNT}+軍師）"
+
+    # ═══════════════════════════════════════════════════════════════════
+    # STEP 6.6.5: 越境パスpreflight（cmd_390 E節）— 警告のみ・出陣は止めない
+    # ═══════════════════════════════════════════════════════════════════
+    _preflight_foreign_paths
+
+    # AGENTS.md鮮度preflight（cmd_393-C: 軍師REC-393）— 警告のみ・出陣は止めない
+    _preflight_agents_md_staleness
 
     # STEP 6.7 は廃止 — CLAUDE.md Session Start (step 1: tmux agent_id) で各自が自律的に
     # 自分のinstructions/*.mdを読み込む。検証済み (2026-02-08)。
