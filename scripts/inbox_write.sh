@@ -61,6 +61,31 @@ if [ "$BODY_MODE" = "file" ] && [ -z "$BODY_PATH" ]; then
     exit 1
 fi
 
+# --body-stdin: capture stdin ONCE into a temp file, then treat it as
+# --body-file from here on. Standard input can only be read once, and this
+# must happen before ANY subprocess is invoked below (e.g. cli_adapter.sh's
+# get_ashigaru_ids(), which shells out to python via `$(...)` without
+# redirecting stdin) — such a subprocess inherits our stdin and can drain it
+# before we get to read it ourselves. Capturing first, before target
+# validation, closes that gap. It also makes the retry loop further below
+# safe to re-read the body as many times as it wants: the old code let the
+# retry loop's python re-read sys.stdin on every attempt, so if attempt 1
+# failed for any reason, attempts 2-3 saw an already-drained stdin and
+# misreported "body is empty" — masking attempt 1's real error
+# (cmd_399-B / gunshi QC399A-1).
+if [ "$BODY_MODE" = "stdin" ]; then
+    STDIN_TMP_FILE="$(mktemp)" || {
+        echo "[inbox_write] ERROR: mktemp failed while capturing --body-stdin" >&2
+        exit 1
+    }
+    trap 'rm -f "$STDIN_TMP_FILE"' EXIT
+    # Redirect-form cat, NOT $(cat) — command substitution strips trailing
+    # newlines (cmd399 design doc §3-2 pitfall).
+    cat > "$STDIN_TMP_FILE"
+    BODY_MODE="file"
+    BODY_PATH="$STDIN_TMP_FILE"
+fi
+
 # Target validation: reject unknown agent_id BEFORE any file/dir is touched.
 # (bug fixed here: mkdir/file-init used to run before this check, creating
 #  garbage inbox files like --to.yaml or multiagent:0.0.yaml)
@@ -111,26 +136,6 @@ unset _target_valid _known
 if [ "$FROM" = "$TARGET" ]; then
     echo "[inbox_write] REJECTED: self-send detected (from=$FROM, target=$TARGET)" >&2
     exit 1
-fi
-
-# --body-stdin: capture stdin ONCE into a temp file, then treat it as
-# --body-file from here on. Standard input can only be read once; the old
-# code let the retry loop's python re-read sys.stdin on every attempt, so
-# if attempt 1 failed for any reason, attempts 2-3 saw an already-drained
-# stdin and misreported "body is empty" — masking attempt 1's real error
-# (cmd_399-B / gunshi QC399A-1). Capturing here makes the retry loop safe
-# to re-read the body as many times as it wants.
-if [ "$BODY_MODE" = "stdin" ]; then
-    STDIN_TMP_FILE="$(mktemp)" || {
-        echo "[inbox_write] ERROR: mktemp failed while capturing --body-stdin" >&2
-        exit 1
-    }
-    trap 'rm -f "$STDIN_TMP_FILE"' EXIT
-    # Redirect-form cat, NOT $(cat) — command substitution strips trailing
-    # newlines (cmd399 design doc §3-2 pitfall).
-    cat > "$STDIN_TMP_FILE"
-    BODY_MODE="file"
-    BODY_PATH="$STDIN_TMP_FILE"
 fi
 
 # --body-file: validate the path is readable before touching the inbox.

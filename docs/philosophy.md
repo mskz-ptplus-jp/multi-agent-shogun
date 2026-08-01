@@ -45,12 +45,12 @@ Multi-perspective research with integrated authorization. Important decisions ar
 6. **Guaranteed delivery**: File write succeeded = message will be delivered. No delivery verification needed, no false negatives
 7. **Nudge-only delivery**: `send-keys` transmits only a short wake-up signal (timeout 5s), not full message content. Agents read from their inbox files themselves
 
-### Why only the Karo updates dashboard.md
+### Why dashboard.md has a single writer
 
-1. **Single writer**: Prevents conflicts by limiting updates to one agent
-2. **Information aggregation**: The Karo receives all Ashigaru reports, so it has the full picture
-3. **Consistency**: All updates pass through a single quality gate
-4. **No interruptions**: If the Shogun updated it, it could interrupt the Lord's input
+1. **Single writer**: `Ashigaru7` is the sole writer during normal operations. The Karo receives all Ashigaru reports and judges/organizes what should be reflected, but delegates the actual file write to Ashigaru7 — this keeps updates to one agent and prevents write conflicts.
+2. **QC exception**: `Gunshi` may write directly, but only when aggregating quality-check (QC) results.
+3. **Consistency**: All updates pass through a single quality gate.
+4. **No interruptions**: If the Shogun updated it, it could interrupt the Lord's input. The Shogun only reads `dashboard.md`, never writes it.
 
 ### Why Skills are not committed to the repo
 

@@ -948,7 +948,7 @@ Two-way communication between your phone and the Shogun — no SSH, no Tailscale
 | Direction | How it works |
 |-----------|-------------|
 | **Phone → Shogun** | Send a message from the ntfy app → `ntfy_listener.sh` receives it via streaming → auto-ACK reply (`📱受信: {your message}`) sent back to your phone → Shogun processes automatically |
-| **Karo → Phone (direct)** | When Karo updates `dashboard.md`, it sends push notifications directly via `scripts/ntfy.sh` — **Shogun is bypassed** (Shogun is for human interaction, not progress reporting) |
+| **Karo → Phone (direct)** | After `Ashigaru7` updates `dashboard.md`, Karo sends push notifications directly via `scripts/ntfy.sh` — **Shogun is bypassed** (Shogun is for human interaction, not progress reporting) |
 
 ```
 📱 You (from bed)          🏯 Shogun
@@ -1336,12 +1336,12 @@ The `-t "$TMUX_PANE"` is required. Omitting it returns the active pane's value (
 
 Model names are stored as `@model_name` and current task summaries as `@current_task` — both displayed in the `pane-border-format`. Even if Claude Code overwrites the pane title, these user options persist.
 
-### Why only the Karo updates dashboard.md
+### Why dashboard.md has a single writer
 
-1. **Single writer**: Prevents conflicts by limiting updates to one agent
-2. **Information aggregation**: The Karo receives all Ashigaru reports, so it has the full picture
-3. **Consistency**: All updates pass through a single quality gate
-4. **No interruptions**: If the Shogun updated it, it could interrupt the Lord's input
+1. **Single writer**: `Ashigaru7` is the sole writer during normal operations. The Karo receives all Ashigaru reports and judges/organizes what should be reflected, but delegates the actual file write to Ashigaru7 — this keeps updates to one agent and prevents write conflicts.
+2. **QC exception**: `Gunshi` may write directly, but only when aggregating quality-check (QC) results.
+3. **Consistency**: All updates pass through a single quality gate.
+4. **No interruptions**: If the Shogun updated it, it could interrupt the Lord's input. The Shogun only reads `dashboard.md`, never writes it.
 
 ---
 
