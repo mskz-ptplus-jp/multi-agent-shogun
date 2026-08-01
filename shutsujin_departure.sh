@@ -436,7 +436,7 @@ _inbox_fs_supports_inotify() {
 }
 
 # クローン識別子: 親ディレクトリ名 + フルパスSHA1先頭12桁
-# basenameのみでは同名クローン（例: organograms/multi-agent-shogun と直下の multi-agent-shogun）が
+# basenameのみでは同名クローン（例: projectA/multi-agent-shogun と直下の multi-agent-shogun）が
 # 衝突するため（設計0-3）、一意性はハッシュのみに依存させ、親ディレクトリ名は可読性のための接頭辞とする。
 _clone_slug() {
     local root hash
