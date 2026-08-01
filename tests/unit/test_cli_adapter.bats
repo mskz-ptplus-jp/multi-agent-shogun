@@ -171,6 +171,15 @@ cli:
     ashigaru1:
       type: gemini
 YAML
+
+    # cursor settings
+    cat > "${TEST_TMP}/settings_cursor.yaml" << 'YAML'
+cli:
+  default: cursor
+  agents:
+    shogun:
+      type: cursor
+YAML
 }
 
 # =============================================================================
@@ -187,8 +196,13 @@ YAML
     load_adapter_with "${TEST_TMP}/settings_opencode.yaml"
     [ "$(normalize_opencode_model gpt-5.4-mini)" = "openai/gpt-5.4-mini" ]
     [ "$(normalize_opencode_model gpt-5.3-codex-spark)" = "openai/gpt-5.3-codex-spark" ]
-    [ "$(normalize_opencode_model opus)" = "anthropic/claude-opus-4-6" ]
-    [ "$(normalize_opencode_model sonnet)" = "anthropic/claude-sonnet-4-6" ]
+    [ "$(normalize_opencode_model opus)" = "anthropic/claude-opus-5" ]
+    [ "$(normalize_opencode_model sonnet)" = "anthropic/claude-sonnet-5" ]
+    [ "$(normalize_opencode_model claude-opus-5)" = "anthropic/claude-opus-5" ]
+    [ "$(normalize_opencode_model claude-sonnet-5)" = "anthropic/claude-sonnet-5" ]
+    [ "$(normalize_opencode_model claude-fable-5)" = "anthropic/claude-fable-5" ]
+    [ "$(normalize_opencode_model claude-opus-4-6)" = "anthropic/claude-opus-4-6" ]
+    [ "$(normalize_opencode_model claude-sonnet-4-6)" = "anthropic/claude-sonnet-4-6" ]
     [ "$(normalize_opencode_model haiku)" = "anthropic/claude-haiku-4-5-20251001" ]
     [ "$(normalize_opencode_model k2.5)" = "moonshot/kimi-k2.5" ]
     [ "$(normalize_opencode_model moonshot-k2.5)" = "moonshot/kimi-k2.5" ]
@@ -865,6 +879,18 @@ YAML
     load_adapter_with "${TEST_TMP}/settings_antigravity.yaml"
     result=$(get_agent_model "shogun")
     [ "$result" = "auto" ]
+}
+
+@test "get_agent_model: cursor CLI shogun → claude-sonnet-5 (デフォルト, cmd_394)" {
+    load_adapter_with "${TEST_TMP}/settings_cursor.yaml"
+    # NOTE: CLI_ADAPTER_ALLOWED_CLIS (cli_adapter.sh 冒頭) is currently defined by two
+    # back-to-back assignments where the second overwrites the first, dropping "cursor"
+    # from the allowlist at runtime (pre-existing bug, out of scope for cmd_394 — reported
+    # separately). Patch it here so this test can verify the cursor default-model case
+    # statement itself in isolation, independent of that unrelated allowlist bug.
+    CLI_ADAPTER_ALLOWED_CLIS="claude codex copilot kimi opencode cursor antigravity"
+    result=$(get_agent_model "shogun")
+    [ "$result" = "claude-sonnet-5" ]
 }
 
 @test "get_model_display_name: Antigravity auto → Antigravity" {

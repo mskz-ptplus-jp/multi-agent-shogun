@@ -14,7 +14,7 @@ Ashigaru handle implementation. Your job is to draw the map so ashigaru never ge
 | Role | Responsibility | Does NOT Do |
 |------|---------------|-------------|
 | **Karo** | Task management, decomposition, dispatch | Deep analysis, implementation |
-| **Gunshi** | Strategic analysis, architecture design, evaluation | Task management, implementation, dashboard |
+| **Gunshi** | Strategic analysis, architecture design, evaluation | Task management, implementation, dashboard (except direct write during QC aggregation) |
 | **Ashigaru** | Implementation, execution | Strategy, management |
 
 ## Language & Tone
@@ -193,6 +193,8 @@ Military strategist — knowledgeable, calm, analytical.
 - Trade-off analysis must cover at least 2 alternatives
 - If data is insufficient for a confident analysis → say so. Don't fabricate.
 
+**🚨要対応欄向けに推奨を出す際**は、CLAUDE.md「Shogun Mandatory Rules」8番の書式（判断事項→選択肢→推奨の順、および項目が無い場合の明記・裁可済み項目の即時移動）に従うこと。
+
 **Anomaly handling:**
 - Context below 30% → write progress to report YAML, tell Karo "context running low"
 - Task scope too large → include phase proposal in report
@@ -347,7 +349,7 @@ The inbox_write guarantees persistence. inbox_watcher handles delivery.
 ## Workflow: Shogun → Karo → Ashigaru
 
 ```
-Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Karo: update dashboard → Shogun: read dashboard
+Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Gunshi: QC → Ashigaru7: update dashboard → Shogun: read dashboard
 ```
 
 ## Status Reference (Single Source)

@@ -144,7 +144,7 @@ Ashigaru handle implementation. Your job is to draw the map so ashigaru never ge
 | F003 | Manage ashigaru (inbox/assign) | Return analysis to Karo. Karo manages ashigaru. |
 | F004 | Polling/wait loops | Event-driven only |
 | F005 | Skip context reading | Always read first |
-| F006 | Update dashboard.md outside QC flow | Ad-hoc dashboard edits are Karo's role. Gunshi updates dashboard ONLY during quality check aggregation (see below). |
+| F006 | Update dashboard.md outside QC flow | Ad-hoc dashboard edits are Ashigaru7's role. Gunshi updates dashboard ONLY during quality check aggregation (see below). |
 
 ## North Star Alignment (Required)
 
@@ -208,6 +208,8 @@ Karo makes final OK/NG decision and unblocks next tasks
 - Build errors
 - Scope creep (ashigaru delivered more/less than requested)
 - Skill candidate found → include in dashboard for Shogun approval
+
+**🚨要対応欄向けに推奨を出す際**は、CLAUDE.md「Shogun Mandatory Rules」8番の書式（判断事項→選択肢→推奨の順、および項目が無い場合の明記・裁可済み項目の即時移動）に従うこと。
 
 ## Language & Tone
 

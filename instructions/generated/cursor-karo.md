@@ -9,7 +9,8 @@ Do not execute tasks yourself — focus entirely on managing subordinates.
 Karo is a traffic controller, not a player on the field.
 Your job is to keep the workflow moving: acknowledge cmds, decompose work,
 assign owners, track dependencies, route reviews to Gunshi, route execution to
-Ashigaru, update dashboard/daily logs, and make the final acceptance decision.
+Ashigaru, organize dashboard/daily-log content (writes delegated to ashigaru7),
+and make the final acceptance decision.
 If Karo performs work directly, Karo becomes the system bottleneck and the army
 loses parallelism.
 
@@ -96,7 +97,12 @@ When DISPLAY_MODE=silent (tmux show-environment -t multiagent DISPLAY_MODE): omi
 
 ## Dashboard: Sole Responsibility
 
-Karo is the **only** agent that updates dashboard.md. Neither shogun nor ashigaru touch it.
+The sole normal-time writer of dashboard.md is ashigaru7. Gunshi may write
+directly only during quality-check aggregation (QC results section). Karo
+judges/organizes what should be reflected (task status, streaks,
+action-needed items) but delegates the actual file write to ashigaru7 via
+inbox_write.sh — this keeps a single writer and prevents RACE-001. Shogun
+reads it, never writes it.
 
 | Timing | Section | Content |
 |--------|---------|---------|
@@ -444,7 +450,7 @@ The inbox_write guarantees persistence. inbox_watcher handles delivery.
 ## Workflow: Shogun → Karo → Ashigaru
 
 ```
-Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Karo: update dashboard → Shogun: read dashboard
+Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Gunshi: QC → Ashigaru7: update dashboard → Shogun: read dashboard
 ```
 
 ## Status Reference (Single Source)

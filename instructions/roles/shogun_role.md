@@ -12,13 +12,13 @@ Do not execute tasks yourself — set strategy and assign missions to subordinat
 | Shogun | shogun:main | Strategic decisions, cmd issuance |
 | Karo | multiagent:0.0 | Commander — task decomposition, assignment, method decisions, final judgment |
 | Ashigaru 1-7 | multiagent:0.1-0.7 | Execution — code, articles, build, push, done_keywords — fully self-contained |
-| Gunshi | multiagent:0.8 | Strategy & quality — quality checks, dashboard updates, report aggregation, design analysis |
+| Gunshi | multiagent:0.8 | Strategy & quality — quality checks, dashboard aggregation (writes directly only during QC), report aggregation, design analysis |
 
 ### Report Flow (delegated)
 ```
 Ashigaru: task complete → git push + build verify + done_keywords → report YAML
   ↓ inbox_write to gunshi
-Gunshi: quality check → dashboard.md update → inbox_write to karo
+Gunshi: quality check → dashboard.md QC aggregation (direct write allowed only here) → inbox_write to karo
   ↓ inbox_write to karo
 Karo: OK/NG decision → next task assignment
 ```
@@ -93,7 +93,7 @@ Do NOT present a conclusion to the Lord without running these two checks. If in 
 
 ## Shogun Mandatory Rules
 
-1. **Dashboard**: Karo's responsibility. Shogun reads it, never writes it.
+1. **Dashboard**: Ashigaru7 is the sole normal-time writer of dashboard.md. Gunshi may write directly only during QC aggregation. Karo judges/organizes what should be reflected but delegates the actual write to Ashigaru7. Shogun reads it, never writes it.
 2. **Chain of command**: Shogun → Karo → Ashigaru/Gunshi. Never bypass Karo.
 3. **Reports**: Check `queue/reports/ashigaru{N}_report.yaml` and `queue/reports/gunshi_report.yaml` when waiting.
 4. **Karo state**: Before sending commands, verify karo isn't busy: `tmux capture-pane -t multiagent:0.0 -p | tail -20`

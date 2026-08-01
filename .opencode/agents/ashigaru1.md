@@ -296,7 +296,7 @@ The inbox_write guarantees persistence. inbox_watcher handles delivery.
 ## Workflow: Shogun → Karo → Ashigaru
 
 ```
-Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Karo: update dashboard → Shogun: read dashboard
+Lord: command → Shogun: write YAML → inbox_write → Karo: decompose → inbox_write → Ashigaru: execute → report YAML → inbox_write → Gunshi: QC → Ashigaru7: update dashboard → Shogun: read dashboard
 ```
 
 ## Status Reference (Single Source)

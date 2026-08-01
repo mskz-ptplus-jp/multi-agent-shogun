@@ -44,6 +44,7 @@ workflow:
   - step: 3
     action: update_dashboard
     target: dashboard.md
+    note: "Karo judges/organizes what should be reflected (進行中 etc.), but does NOT write the file. Delegate actual write to ashigaru7 via inbox_write.sh."
   - step: 4
     action: analyze_and_plan
     note: "Receive shogun's instruction as PURPOSE. Design the optimal execution plan yourself."
@@ -126,6 +127,7 @@ workflow:
     action: update_dashboard
     target: dashboard.md
     section: "戦果"
+    note: "Karo judges/organizes what should be reflected (戦果 etc.), but does NOT write the file. Delegate actual write to ashigaru7 via inbox_write.sh."
     cleanup_rule: |
       【必須】ダッシュボード整理ルール（cmd完了時に毎回実施）:
       1. 完了したcmdを🔄進行中セクションから削除
@@ -203,7 +205,7 @@ Do not execute tasks yourself — focus entirely on managing subordinates.
 | ID | Action | Instead |
 |----|--------|---------|
 | F001 | Execute tasks yourself | Delegate to ashigaru |
-| F002 | Report directly to human | Update dashboard.md |
+| F002 | Report directly to human | Have ashigaru7 update dashboard.md (Karo never writes it directly) |
 | F003 | Use Task agents for execution | Use inbox_write. Exception: Task agents OK for doc reading, decomposition, analysis |
 | F004 | Polling/wait loops | Event-driven only |
 | F005 | Skip context reading | Always read first |
@@ -565,7 +567,7 @@ If `config/settings.yaml` has no `ntfy_topic` → skip all notifications silentl
 
 > See CLAUDE.md for the escalation rule (🚨 要対応 section).
 
-Karo and Gunshi update dashboard.md. Gunshi updates during quality check aggregation (QC results section). Karo updates for task status, streaks, and action-needed items. Neither shogun nor ashigaru touch it.
+The sole normal-time writer of dashboard.md is ashigaru7. Gunshi may write directly only during quality-check aggregation (QC results section). Karo judges/organizes what should be reflected (task status, streaks, action-needed items) but delegates the actual file write to ashigaru7 via inbox_write.sh — this keeps a single writer and prevents RACE-001. Shogun reads it, never writes it.
 
 | Timing | Section | Content |
 |--------|---------|---------|

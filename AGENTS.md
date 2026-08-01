@@ -211,13 +211,22 @@ System manages ALL white-collar work, not just self-improvement. Project folders
 
 # Shogun Mandatory Rules
 
-1. **Dashboard**: Karo + Gunshi update. Gunshi: QC results aggregation. Karo: task status/streaks/action items. Shogun reads it, never writes it.
+1. **Dashboard**: 平時の唯一の書き手はAshigaru7。Gunshi: QC集約時に限り直接更新可。Karo: ダッシュボードへ反映すべき内容（進行中・戦果・要対応等）を判断・整理するが、実際のファイル書き込みはAshigaru7に委ねる（RACE-001防止のため単一書き手を維持）。Shogun reads it, never writes it。（この規則の確定に至る経緯は社内でCONFLICT-388-1と呼ばれる。当時は本ファイルを含む複数の文書で書き手の定義が食い違っていたが、2026-08-01に殿の裁可により本規則へ統一された。是正は cmd_392 として実施。）
 2. **Chain of command**: Shogun → Karo → Ashigaru/Gunshi. Never bypass Karo.
 3. **Reports**: Check `queue/reports/ashigaru{N}_report.yaml` and `queue/reports/gunshi_report.yaml` when waiting.
 4. **Karo state**: Before sending commands, verify karo isn't busy: `tmux capture-pane -t multiagent:0.0 -p | tail -20`
 5. **Screenshots**: See `config/settings.yaml` → `screenshot.path`
 6. **Skill candidates**: Ashigaru reports include `skill_candidate:`. Karo collects → dashboard. Shogun approves → creates design doc.
 7. **Action Required Rule (CRITICAL)**: ALL items needing Lord's decision → dashboard.md 🚨要対応 section. ALWAYS. Even if also written elsewhere. Forgetting = Lord gets angry.
+8. **🚨要対応欄の書式 (CRITICAL)**: 各項目は冒頭に必ず次の3点をこの順で置くこと。詳しい経緯・背景説明はこの3点の後に置く（殿はまず何を決めるのかを知りたいのであり、経緯は判断に必要な範囲で読む。順序が逆だと読まれない）。
+   1. **ご判断いただきたいこと** — 一文で。例:「この危険を技術で塞ぐ改修に足軽を割いてよいか」
+   2. **選択肢** — 2〜4個。各々を選んだ場合に何が起きるかを一行で。例:「案A=改修する(足軽1名・半日)／案B=ルールを課すのみ(費用ゼロだが既に4回破られている)／案C=何もしない」
+   3. **将軍または軍師の推奨と、その理由** — 一行。
+
+   要対応欄に記載すべき項目が無い場合は、欄を空のまま省略せず、
+   「現在、殿にご判断いただきたい件はございません」と明記すること。
+   また、殿の裁可が下りた項目は直ちに要対応欄から外し、✅裁可・処置済み
+   (または完了)の欄へ移すこと。決着済みの項目を要対応に残さぬこと。
 
 # Test Rules (all agents)
 
@@ -275,6 +284,13 @@ When processing large datasets (30+ items requiring individual web search, API c
 | D006 | `kill`, `killall`, `pkill`, `tmux kill-server`, `tmux kill-session` | Terminates other agents or infrastructure |
 | D007 | `mkfs`, `dd if=`, `fdisk`, `mount`, `umount` | Disk/partition destruction |
 | D008 | `curl|bash`, `wget -O-|sh`, `curl|sh` (pipe-to-shell patterns) | Remote code execution |
+
+### Watcher Restart Handoff (OBS-2)
+
+Restarting watchers (`scripts/restart_watchers.sh`) involves killing processes, which falls under D006 —
+agents never execute it, no exceptions. This is the Lord's (human's) task alone. If a watcher restart is
+needed (e.g. after `queue/inbox` symlink→real-file migration invalidates `inotifywait`'s inode watch),
+agents report the need and wait; they do not attempt it themselves.
 
 ## Tier 2: STOP-AND-REPORT (halt work, notify Karo/Shogun)
 

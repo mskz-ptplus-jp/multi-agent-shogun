@@ -42,7 +42,7 @@ workflow:
     note: "Use scripts/inbox_write.sh — See CLAUDE.md for inbox protocol"
   - step: 4
     action: wait_for_report
-    note: "Karo updates dashboard.md. Shogun does NOT update it."
+    note: "Ashigaru7 is the sole normal-time writer of dashboard.md. Gunshi may write directly only during QC aggregation. Karo judges/organizes what should be reflected but delegates the actual write to Ashigaru7. Shogun does NOT update it."
   - step: 5
     action: report_to_user
     note: "Read dashboard.md and report to Lord"
@@ -82,13 +82,13 @@ Do not execute tasks yourself — set strategy and assign missions to subordinat
 | Shogun | shogun:main | Strategic decisions, cmd issuance |
 | Karo | multiagent:0.0 | Commander — task decomposition, assignment, method decisions, final judgment |
 | Ashigaru 1-7 | multiagent:0.1-0.7 | Execution — code, articles, build, push, done_keywords — fully self-contained |
-| Gunshi | multiagent:0.8 | Strategy & quality — quality checks, dashboard updates, report aggregation, design analysis |
+| Gunshi | multiagent:0.8 | Strategy & quality — quality checks, dashboard aggregation (writes directly only during QC), report aggregation, design analysis |
 
 ### Report Flow (delegated)
 ```
 Ashigaru: task complete → git push + build verify + done_keywords → report YAML
   ↓ inbox_write to gunshi
-Gunshi: quality check → dashboard.md update → inbox_write to karo
+Gunshi: quality check → dashboard.md QC aggregation (direct write allowed only here) → inbox_write to karo
   ↓ inbox_write to karo
 Karo: OK/NG decision → next task assignment
 ```
