@@ -1,0 +1,49 @@
+# 規則の在り処台帳（cmd_401-A）
+#
+# instructions/(役職).md ⇔ instructions/roles/(役職)_role.md という、
+# 生成関係のない並立する二系統手順書の食い違いを検知するための台帳。
+# mtime比較は使えない（内容が食い違わないのにmtimeだけずれる偽陽性がある。
+# 詳細: context/cmd401_dashboard_freshness_design.md §6-1）ため、
+# 「この規則はこれらのファイルすべてに存在するべし」という形で規則を登録し、
+# scripts/dashboard_freshness_check.py の check_rule_registry() が
+# probe文字列(言い換えの起きにくい定型句)の存在有無だけを機械的に検査する。
+#
+# 限界: 「存在するか」だけを見ており「内容が正しいか」は見ない。
+# 台帳への登録を忘れれば検知は働かない（登録の手間は無くならず、1箇所に集約されるだけ）。
+# 新しい規則(複数ファイルに同じ内容を書く必要がある規則)を追加・変更するタスクでは、
+# 台帳への登録を受入基準に含めること。
+
+rules:
+  - id: dashboard-writer
+    desc: "dashboard.md の平時の書き手は ashigaru7、軍師はQC集約時のみ直接書ける"
+    # probe_any: いずれか1つの文字列がファイル内に存在すれば合格(cmd_401-B)。
+    # 各 instructions/(役職).md ⇔ instructions/roles/(役職)_role.md ペアは、
+    # 生成関係のない並立文書ゆえ言い回しが割れる。空振りが増えるほど検知器は
+    # 「いつもの空振り」として無視されるようになる(軍師QC401A-2指摘)ため、
+    # 実際に現物で使われている正しい言い回しを候補として都度登録する。
+    # 注意(QC401BC-2): probe_anyは「候補のいずれか1つが在れば合格」という
+    # 構造上、候補を足すだけでは検査がいずれ緩む(規則を改めるときに古い
+    # 言い回しを消さねば、旧説のまま残ったファイルを誤って合格させてしまう)。
+    # 規則を改めるときは、probe_anyから古い言い回しを必ず消すこと。
+    # 足すだけでは検査が緩む。
+    probe_any:
+      - "sole normal-time writer"
+      - "Gunshi updates dashboard ONLY during quality check aggregation"
+      - "except direct write during QC aggregation"
+      - "平時の唯一の書き手は足軽7号であり、軍師が直接書くのはQC集約時に限る"
+    must_appear_in:
+      - instructions/shogun.md
+      - instructions/karo.md
+      - instructions/gunshi.md
+      - instructions/ashigaru.md
+      - instructions/roles/shogun_role.md
+      - instructions/roles/karo_role.md
+      - instructions/roles/gunshi_role.md
+      - instructions/roles/ashigaru_role.md
+
+  - id: cmd-done-gate
+    desc: "cmdをdoneにする前にacceptance_criteria各項目へ証跡(acceptance_evidence)が要る"
+    probe: "acceptance_evidence"
+    must_appear_in:
+      - instructions/karo.md
+      - instructions/roles/karo_role.md
