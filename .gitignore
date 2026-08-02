@@ -88,6 +88,7 @@
 !config/ntfy_auth.env.sample
 !config/opencode-tui.json
 !config/opencode-permissions.yaml
+!config/rule_registry.yaml
 
 # Templates
 !templates/
@@ -120,6 +121,7 @@ scripts/seo_qc.sh
 !scripts/dashboard-viewer.py
 !scripts/mcp_health_check.sh
 !scripts/restart_watchers.sh
+!scripts/dashboard_freshness_check.py
 
 
 # SayTask (sample template only, not actual data)
@@ -173,6 +175,12 @@ logs/
 !skills/shogun-screenshot/scripts/
 !skills/shogun-screenshot/scripts/*.sh
 !skills/shogun-screenshot/scripts/*.py
+!skills/flipbook-pdf-recovery/
+!skills/flipbook-pdf-recovery/SKILL.md
+!skills/scanned-pdf-toc-lookup/
+!skills/scanned-pdf-toc-lookup/SKILL.md
+!skills/dead-domain-relocation-check/
+!skills/dead-domain-relocation-check/SKILL.md
 
 # Python venv (explicit deny — whitelist patterns like LICENSE leak through !*/)
 .venv/
