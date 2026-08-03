@@ -65,9 +65,10 @@ Runtime switching is available but rarely needed (Gunshi handles L4+ tasks inste
 
 ```bash
 # Manual override only — not for Bloom-based auto-switching
-bash scripts/inbox_write.sh ashigaru{N} "/model <new_model>" model_switch karo
+bash scripts/inbox_write.sh ashigaru{N} --body-file /tmp/body.txt model_switch karo
 tmux set-option -p -t multiagent:0.{N} @model_name '<DisplayName>'
 ```
+(where `/tmp/body.txt` holds `/model <new_model>`)
 
 For Ashigaru: You don't switch models yourself. Karo manages this.
 
@@ -76,8 +77,9 @@ For Ashigaru: You don't switch models yourself. Karo manages this.
 For Karo only: Send `/clear` to ashigaru for context reset:
 
 ```bash
-bash scripts/inbox_write.sh ashigaru{N} "タスクYAMLを読んで作業開始せよ。" clear_command karo
+bash scripts/inbox_write.sh ashigaru{N} --body-file /tmp/body.txt clear_command karo
 ```
+(where `/tmp/body.txt` holds 「タスクYAMLを読んで作業開始せよ。」)
 
 For Ashigaru: After `/clear`, follow CLAUDE.md /clear recovery procedure. Do NOT read instructions/ashigaru.md for the first task (cost saving).
 

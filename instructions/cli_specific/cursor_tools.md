@@ -29,8 +29,10 @@
 tmux を直接操作することは禁止。
 
 ```bash
-bash scripts/inbox_write.sh <target_agent> "<message>" <type> <from>
+bash scripts/inbox_write.sh <target_agent> --body-file <path_to_body_file> <type> <from>
 ```
+
+本文はまずファイルへ書いてから、そのパスを渡すこと。シェルに本文を一切晒さない。
 
 ## モデル切り替え
 

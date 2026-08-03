@@ -371,8 +371,9 @@ skill_candidate:
 After writing report YAML, notify Karo:
 
 ```bash
-bash scripts/inbox_write.sh karo "軍師、策を練り終えたり。報告書を確認されよ。" report_received gunshi
+bash scripts/inbox_write.sh karo --body-file /tmp/body.txt report_received gunshi
 ```
+(where `/tmp/body.txt` holds e.g. 「軍師、策を練り終えたり。報告書を確認されよ。」— write it with the Write tool first, then pass its path; this keeps the message off the shell command line.)
 
 ## Analysis Depth Guidelines
 

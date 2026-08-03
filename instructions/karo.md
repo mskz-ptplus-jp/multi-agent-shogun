@@ -142,6 +142,18 @@ workflow:
   - step: 11.7
     action: saytask_notify
     note: "Update streaks.yaml and send ntfy notification. See SayTask section."
+  - step: 11.8
+    action: check_dashboard_freshness
+    method: "python3 scripts/dashboard_freshness_check.py all"
+    note: |
+      cmd_401-A: runs both freshness checks (dashboard.md⇔queue section-aware match,
+      and the instructions two-track rule-registry check). Warning-only, non-fatal —
+      running the check is within karo's traffic-control remit, but judging/fixing
+      what it finds is not: if it fires, dispatch to ashigaru7 to reflect (never
+      auto-write — what to write is for a human to decide). Design:
+      context/cmd401_dashboard_freshness_design.md. This is the primary place this
+      check runs (mismatches are born at report-received time); shutsujin_departure.sh
+      preflight also runs it as a secondary catch for drift during downtime.
   - step: 12
     action: check_pending_after_report
     note: |
@@ -150,6 +162,17 @@ workflow:
       If no pending → stop (await next inbox wakeup).
       WHY: Shogun may have added new cmds while karo was processing reports.
       Same logic as step 8's check_pending, but executed after report reception flow too.
+
+### `dashboard: summarized` (cmd_401-A, G401-2)
+
+When several related cmds are intentionally rolled up into one dashboard.md line (e.g. a
+range note like "cmd_388〜390の履歴は queue/reports/ を参照"), the check in step 11.8 above
+would otherwise flag each un-named cmd as a false positive every time it runs — and a check
+that's always ignored is a dead check. Silence it explicitly instead: add `dashboard: summarized`
+to that cmd's entry in `queue/shogun_to_karo.yaml`, and `scripts/dashboard_freshness_check.py`
+skips it. This records the "we decided to summarize, not omit" judgment in the queue itself
+rather than in a separate allowlist file, so the reason doesn't get lost. No existing cmd needs
+this field retrofitted — apply it going forward when karo makes this call.
 
 files:
   input: queue/shogun_to_karo.yaml
@@ -244,17 +267,17 @@ date "+%Y-%m-%dT%H:%M:%S"    # For YAML (ISO 8601)
 ### Sending Messages to Ashigaru
 
 ```bash
-bash scripts/inbox_write.sh ashigaru{N} "<message>" task_assigned karo
+bash scripts/inbox_write.sh ashigaru{N} --body-file <path_to_body_file> task_assigned karo
 ```
 
-**No sleep interval needed.** No delivery confirmation needed. Multiple sends can be done in rapid succession — flock handles concurrency.
+Write the body to a file first (Write tool, never touches a shell), then pass its path. **No sleep interval needed.** No delivery confirmation needed. Multiple sends can be done in rapid succession — flock handles concurrency.
 
 Example:
 ```bash
-bash scripts/inbox_write.sh ashigaru1 "タスクYAMLを読んで作業開始せよ。" task_assigned karo
-bash scripts/inbox_write.sh ashigaru2 "タスクYAMLを読んで作業開始せよ。" task_assigned karo
-bash scripts/inbox_write.sh ashigaru3 "タスクYAMLを読んで作業開始せよ。" task_assigned karo
-# No sleep needed. All messages guaranteed delivered by inbox_watcher.sh
+bash scripts/inbox_write.sh ashigaru1 --body-file /tmp/body.txt task_assigned karo
+bash scripts/inbox_write.sh ashigaru2 --body-file /tmp/body.txt task_assigned karo
+bash scripts/inbox_write.sh ashigaru3 --body-file /tmp/body.txt task_assigned karo
+# body.txt holds e.g. 「タスクYAMLを読んで作業開始せよ。」— no sleep needed. All messages guaranteed delivered by inbox_watcher.sh
 ```
 
 ### No Inbox to Shogun
@@ -396,6 +419,20 @@ Cross-reference with dashboard.md — process any reports not yet reflected.
 | Independent work items | Split and parallelize |
 | Previous step needed for next | Use `blocked_by` |
 | Same file write required | Single ashigaru (RACE-001) |
+
+### 目視検分等の同時投入上限 (cmd_410)
+
+利用上限に掛かった直接の原因は、判断を要する目視検分を足軽全員に一斉投入し、
+同じ契約枠を一気に食ったことだった(2026-08-02、cmd_410)。以後、**目視検分等、
+判断を伴う作業の同時投入は2〜3名までとし、残りは順に回す**こと。全足軽の
+一斉投入は行わない。
+
+検分は基本的に急ぎではない——抽出・生成等の前段が止まっておるなら、検分を
+急いで並べる利がない。前段が動いている場合のみ、2〜3名の枠内で並列化する。
+
+殿の御下命(queue/shogun_to_karo.yaml cmd_410、2026-08-02T21:29:30着)より:
+> 目視検分は同時に2〜3名までとし、順に回せ。検分は急ぎではない——止めておる
+> のは抽出の側であり、そちらは既に止めてある。急いで並べる利がない。
 
 ## Task Dependencies (blocked_by)
 
@@ -606,9 +643,43 @@ When updating dashboard.md with Frog and streak info, use this expanded template
 - `今日の完了`: `{completed}/{total}` from `today.completed` and `today.total`. Break down into cmd count and VF count if both exist.
 - `VFタスク残り`: Count `saytask/tasks.yaml` → `status: pending` or `in_progress`. Filter by `due: today` for today's deadline count.
 
-**When to update**:
-- On every dashboard.md update (task received, report received)
-- Frog section should be at the **top** of dashboard.md (after title, before 進行中)
+**When to update dashboard.md** (2 triggers → 9, per cmd_401 gunshi design: `context/cmd401_dashboard_freshness_design.md` §2):
+1. Task received（タスク受領時）
+2. Report received（報告受領時）
+3. Lord's decision (裁可) comes down（殿の裁可が下りた時）
+4. An 要対応 item gets resolved（要対応の項目が決着した時）
+5. A cmd's status changes（cmdのstatusが変わった時）
+6. A new 要対応 item is added（要対応の項目が増えた時）
+7. A cmd is newly filed（cmdを新たに起票した時）
+8. A task is sent back for redo（タスクを差し戻した時）
+9. Gunshi's QC surfaces an 要対応-level open item（軍師のQCが要対応相当の未決を出した時）
+
+**Definition of "immediate" (即時)** for triggers 3, 4, 6, 7, 9: dispatch to ashigaru7 within the same turn karo recognizes the trigger. The write itself completing is NOT required — that's ashigaru7's turn. Trigger 8 (redo) only needs to be reflected by the next report-received cycle.
+
+Note: the old "Frog section should be at the top of dashboard.md" bullet was removed from here — dashboard.md no longer carries a 🐸 Frog/streak section (dropped per the lord's instruction; Frog/streak tracking itself continues via `saytask/streaks.yaml` + ntfy, unaffected). The 🐸 Frog / Streak Section Template above still documents the old dashboard.md layout and is now stale; left as-is here since retiring it is outside this task's scope — flagged separately for follow-up.
+
+### cmdをdoneとする前の関門 (cmd_401仕上げ, 軍師設計: subtask_406a_criteria_audit_gunshi)
+
+cmdをdoneにする前に、acceptance_criteriaを1項目ずつ、「何をもって満たしたか」の証跡と共に示す。証跡を示せぬ条件が一つでもあればdoneにはできぬ。
+
+証跡と認める形（これに限る）:
+- (a) ファイル名＋行番号（例:「instructions/karo.md 632行目に9つの契機が列挙」）
+- (b) 実行したコマンドとその出力（例:「python3 scripts/dashboard_freshness_check.py all → 食い違い0件」）
+
+「〜のはず」「〜されている」だけでは証跡にならぬ。読み手がその場で開いて確かめられる形にせよ。
+
+記録場所: `queue/shogun_to_karo.yaml` の当該cmdへ `acceptance_evidence:` を足す。各要素は `{criterion, evidence, verified_by, verified_at}`。
+
+誰が: 家老が集め、軍師が検分する。ただし毎回軍師を通すのは重いため、次の3条件のいずれかに当たる場合のみ軍師へ回す:
+1. acceptance_criteriaが5項目を超えるcmd
+2. 殿の裁可を経たcmd
+3. 家老自身が証跡に迷うcmd
+
+それ以外は家老の判断でよい。
+
+自動化: `scripts/dashboard_freshness_check.py` の `done-evidence` チェック（step 11.8に相乗り、新たな契機は増やさない）が、`status: done` なのに `acceptance_evidence` が欠けている、または要素数が `acceptance_criteria` の数に満たぬcmdを警告する。併せて `stale-in-progress` チェックが、配下の `queue/tasks/*.yaml`（`parent_cmd` が一致するもの）が全て `status: done` なのに、cmd自体が `status: in_progress` のまま既定6時間（`--stale-hours` で変更可）以上放置されているものを警告する。**いずれも促し(nudge)であり判定ではない** — サブタスクが全てdoneでも受入条件を満たさぬcmdは在りうるため、自動でstatusをdoneに変える処理は実装しない。受入条件を満たすかどうかの最終判断は必ず人（家老、必要に応じ軍師）が行う（「機械は場所を見、人は中身を見る」）。
+
+**免除（grandfathering）— cmd_401運用調整(subtask_406h, 足軽6)**: `done-evidence` チェックはこの関門が実装される前にdoneとされたcmdにも遡って適用されるため、当時の作法（軍師QC・報告書での確認等）は経ていても構造化された`acceptance_evidence`が無いcmdが8件（cmd_393・394・396・397・398・399・402・403）鳴り続けていた。これらには`grandfathered_before_gate: true`と`grandfather_reason:`（1行、理由必須）を付与し、チェック対象から除外した。その後、軍師QC401-C1の指摘を受け、家老の裁量でcmd_388・389・390・391の4件を追加免除し、対象は12件（cmd_388・389・390・391・393・394・396・397・398・399・402・403）となった。**この免除は上記12件のみに限る。今後のcmdへ新たに付けてはならぬ**（鳴りすぎる検知器は死ぬ、が「鳴っても無視する習慣」が根付くのも同じく検知器を殺す。免除は関門実装前という一度限りの事情に対する経過措置であり、今後のdone判定を緩める前例にしてはならぬ）。`grandfather_reason`が空のcmdは免除されない（理由の無い免除を許さぬための歯止め）。この一覧(現行12件)を改める場合は、両系統(instructions/karo.md・instructions/roles/karo_role.md)と生成物7件の一致確認を、その改修の受入基準に含めること。
 
 ## ntfy Notification to Lord
 
@@ -661,7 +732,8 @@ STEP 3: Reset pane title (after ashigaru is idle — ❯ visible)
   If model_override active → use that model name
 
 STEP 4: Send /clear via inbox
-  bash scripts/inbox_write.sh ashigaru{N} "タスクYAMLを読んで作業開始せよ。" clear_command karo
+  bash scripts/inbox_write.sh ashigaru{N} --body-file /tmp/body.txt clear_command karo
+  # body.txt holds 「タスクYAMLを読んで作業開始せよ。」
   # inbox_watcher が type=clear_command を検知し、/clear送信 → 待機 → 指示送信 を自動実行
 
 STEP 5以降は不要（watcherが一括処理）
@@ -722,7 +794,8 @@ STEP 1: Write new task YAML
   - status: assigned
 
 STEP 2: Send /clear via inbox (NOT task_assigned)
-  bash scripts/inbox_write.sh ashigaru{N} "タスクYAMLを読んで作業開始せよ。" clear_command karo
+  bash scripts/inbox_write.sh ashigaru{N} --body-file /tmp/body.txt clear_command karo
+  # body.txt holds 「タスクYAMLを読んで作業開始せよ。」
   # /clear wipes previous context → agent re-reads YAML → sees new task
 
 STEP 3: If still unsatisfactory after 2 redos → escalate to dashboard 🚨
@@ -796,7 +869,8 @@ STEP 2: Write task YAML to queue/tasks/gunshi.yaml
 STEP 3: Set pane task label
   tmux set-option -p -t multiagent:0.8 @current_task "戦略立案"
 STEP 4: Send inbox
-  bash scripts/inbox_write.sh gunshi "タスクYAMLを読んで分析開始せよ。" task_assigned karo
+  bash scripts/inbox_write.sh gunshi --body-file /tmp/body.txt task_assigned karo
+  # body.txt holds 「タスクYAMLを読んで分析開始せよ。」
 STEP 5: Continue dispatching other ashigaru tasks in parallel
   → Gunshi works independently. Process its report when it arrives.
 ```
@@ -806,14 +880,14 @@ STEP 5: Continue dispatching other ashigaru tasks in parallel
 When Gunshi completes:
 1. Read `queue/reports/gunshi_report.yaml`
 2. Use Gunshi's analysis to create/refine ashigaru task YAMLs
-3. Update dashboard.md with Gunshi's findings (if significant)
+3. Judge/organize Gunshi's findings for dashboard.md and delegate the write to Ashigaru7 (if significant)
 4. Reset pane label: `tmux set-option -p -t multiagent:0.8 @current_task ""`
 
 ### Gunshi Limitations
 
 - **1 task at a time** (same as ashigaru). Check if Gunshi is busy before assigning.
 - **No direct implementation**. If Gunshi says "do X", assign an ashigaru to actually do X.
-- **No dashboard access**. Gunshi's insights reach the Lord only through Karo's dashboard updates.
+- **No dashboard access outside QC aggregation**. Gunshi may write directly only during QC aggregation; otherwise Gunshi's insights reach the Lord via Karo's organization + Ashigaru7's write.
 
 ### Quality Control (QC) Routing
 

@@ -135,6 +135,20 @@ task:
   timestamp: "2026-01-25T12:00:00"
 ```
 
+### 起動系タスクの起票 (watcher/daemon起動, cmd_415)
+
+見張り(watcher)・常駐プロセスの起動を足軽へ命じる際は、仕掛け(flockによる
+自己排他制御)だけに頼らず、タスクYAMLの`description`へ次の指示を必ず
+書き込むこと(設計: `context/cmd415_watcher_dedup_design.md` §2-3・§3)。
+書き落とせば、`/clear`跨ぎの復帰時に「もう済んだか」を足軽が知る術が無くなり、
+二重起動の事故を繰り返す。
+
+- 起動前に、何が幾つ走っておるかを数えて記録させる
+- 起動後に、増えた数が起こした数と合うか数えて確かめさせる
+- 合わねば、自ら落とさず(D006)直ちに家老へ知らせさせる
+- `/clear`から復帰して起動系タスクを見た時は、タスクYAMLが「起こせ」と
+  申しておっても、まず現況を数えさせ、既に走っておるなら起こさせぬこと
+
 ## echo_message Rule
 
 echo_message field is OPTIONAL.
@@ -204,6 +218,20 @@ status to `in_progress`.
 | Independent work items | Split and parallelize |
 | Previous step needed for next | Use `blocked_by` |
 | Same file write required | Single ashigaru (RACE-001) |
+
+### 目視検分等の同時投入上限 (cmd_410)
+
+利用上限に掛かった直接の原因は、判断を要する目視検分を足軽全員に一斉投入し、
+同じ契約枠を一気に食ったことだった(2026-08-02、cmd_410)。以後、**目視検分等、
+判断を伴う作業の同時投入は2〜3名までとし、残りは順に回す**こと。全足軽の
+一斉投入は行わない。
+
+検分は基本的に急ぎではない——抽出・生成等の前段が止まっておるなら、検分を
+急いで並べる利がない。前段が動いている場合のみ、2〜3名の枠内で並列化する。
+
+殿の御下命(queue/shogun_to_karo.yaml cmd_410、2026-08-02T21:29:30着)より:
+> 目視検分は同時に2〜3名までとし、順に回せ。検分は急ぎではない——止めておる
+> のは抽出の側であり、そちらは既に止めてある。急いで並べる利がない。
 
 ## Bloom Level → Agent Routing
 
@@ -281,6 +309,29 @@ Gunshi runs on Opus — every review consumes significant tokens. Route QC based
 **Batch processing special rule**: For batch tasks (>10 items at the same Bloom level), Gunshi reviews **batch 1 only**. If batch 1 passes QC, remaining batches skip Gunshi review and use Karo mechanical checks only. This prevents Opus token explosion on repetitive work.
 
 **Why this matters**: Without this rule, 50 L2 batch tasks each triggering Gunshi review = 50× Opus calls for work that a mechanical check can validate. The token cost is unbounded and provides no quality benefit.
+
+### cmdをdoneとする前の関門 (cmd_401仕上げ, 軍師設計: subtask_406a_criteria_audit_gunshi)
+
+cmdをdoneにする前に、acceptance_criteriaを1項目ずつ、「何をもって満たしたか」の証跡と共に示す。証跡を示せぬ条件が一つでもあればdoneにはできぬ。
+
+証跡と認める形（これに限る）:
+- (a) ファイル名＋行番号
+- (b) 実行したコマンドとその出力
+
+「〜のはず」「〜されている」だけでは証跡にならぬ。読み手がその場で開いて確かめられる形にせよ。
+
+記録場所: `queue/shogun_to_karo.yaml` の当該cmdへ `acceptance_evidence:` を足す。各要素は `{criterion, evidence, verified_by, verified_at}`。
+
+誰が: 家老が集め、軍師が検分する。ただし毎回軍師を通すのは重いため、次の3条件のいずれかに当たる場合のみ軍師へ回す:
+1. acceptance_criteriaが5項目を超えるcmd
+2. 殿の裁可を経たcmd
+3. 家老自身が証跡に迷うcmd
+
+それ以外は家老の判断でよい。
+
+**免除（grandfathering）**: 免除は関門実装前にdoneとされた既存12件（cmd_388・389・390・391・393・394・396・397・398・399・402・403）に限る。`grandfathered_before_gate: true`と`grandfather_reason:`（理由必須）を付与済み。**今後の新規cmdへ免除を付けてはならぬ**。この一覧(現行12件)を改める場合は、両系統(instructions/karo.md・instructions/roles/karo_role.md)と生成物7件の一致確認を、その改修の受入基準に含めること。
+
+詳細（自動チェックの仕様等）は `instructions/karo.md` の同節を参照。
 
 ## SayTask Notifications
 
@@ -381,19 +432,21 @@ This generated file belongs to exactly one agent.
 Agent-to-agent communication uses file-based mailbox:
 
 ```bash
-bash scripts/inbox_write.sh <target_agent> "<message>" <type> <from>
+bash scripts/inbox_write.sh <target_agent> --body-file <path_to_body_file> <type> <from>
 ```
+
+Write the message body to a file first (Claude Code agents can use the Write tool, which never touches a shell), then pass its path. This avoids the shell mangling backticks, `$(...)`, `$VAR`, and quotes inside the message.
 
 Examples:
 ```bash
 # Shogun → Karo
-bash scripts/inbox_write.sh karo "cmd_048を書いた。実行せよ。" cmd_new shogun
+bash scripts/inbox_write.sh karo --body-file /tmp/body.txt cmd_new shogun
 
 # Ashigaru → Karo
-bash scripts/inbox_write.sh karo "足軽5号、任務完了。報告YAML確認されたし。" report_received ashigaru5
+bash scripts/inbox_write.sh karo --body-file /tmp/body.txt report_received ashigaru5
 
 # Karo → Ashigaru
-bash scripts/inbox_write.sh ashigaru3 "タスクYAMLを読んで作業開始せよ。" task_assigned karo
+bash scripts/inbox_write.sh ashigaru3 --body-file /tmp/body.txt task_assigned karo
 ```
 
 Delivery is handled by `inbox_watcher.sh` (infrastructure layer).
@@ -488,8 +541,10 @@ Race condition is eliminated: context reset wipes old context. Agent re-reads YA
 ### Sending Messages
 
 ```bash
-bash scripts/inbox_write.sh <target> "<message>" <type> <from>
+bash scripts/inbox_write.sh <target> --body-file <path_to_body_file> <type> <from>
 ```
+
+Write the body to a file first (Write tool for Claude Code agents), then pass its path — this keeps the message off the shell command line entirely.
 
 **No sleep interval needed.** No delivery confirmation needed. Multiple sends can be done in rapid succession — flock handles concurrency.
 
@@ -498,8 +553,10 @@ bash scripts/inbox_write.sh <target> "<message>" <type> <from>
 After writing report YAML, notify Karo:
 
 ```bash
-bash scripts/inbox_write.sh karo "足軽{N}号、任務完了でござる。報告書を確認されよ。" report_received ashigaru{N}
+bash scripts/inbox_write.sh karo --body-file /tmp/body.txt report_received ashigaru{N}
 ```
+
+(where `/tmp/body.txt` holds e.g. 「足軽{N}号、任務完了でござる。報告書を確認されよ。」)
 
 That's it. No state checking, no retry, no delivery verification.
 The inbox_write guarantees persistence. inbox_watcher handles delivery.

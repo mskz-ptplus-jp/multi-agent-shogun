@@ -86,6 +86,7 @@ Step 2: Read queue/tasks/{your_id}.yaml →
 Step 3: If task has "project:" field → read context/{project}.md
         If task has "target_path:" → read that file
 Step 4: Start work (only if assigned=work)
+Step 5: 完了したら、まずqueue/tasks/{your_id}.yamlのstatusをdoneへ改めよ。その上でgunshiへ報告せよ。
 ```
 
 **CRITICAL**: Steps 1-2を完了するまでinbox処理するな。`inboxN` nudgeが先に届いても無視し、自己識別を必ず先に終わらせよ。
@@ -111,19 +112,21 @@ Always include: 1) Agent role (shogun/karo/ashigaru/gunshi) 2) Forbidden actions
 Agent-to-agent communication uses file-based mailbox:
 
 ```bash
-bash scripts/inbox_write.sh <target_agent> "<message>" <type> <from>
+bash scripts/inbox_write.sh <target_agent> --body-file <path_to_body_file> <type> <from>
 ```
+
+Write the message body to a file first (Codex CLI agents can do this with the Write tool, which never touches a shell), then pass its path. This avoids the shell mangling backticks, `$(...)`, `$VAR`, and quotes inside the message.
 
 Examples:
 ```bash
 # Shogun → Karo
-bash scripts/inbox_write.sh karo "cmd_048を書いた。実行せよ。" cmd_new shogun
+bash scripts/inbox_write.sh karo --body-file /tmp/body.txt cmd_new shogun
 
 # Ashigaru → Gunshi
-bash scripts/inbox_write.sh gunshi "足軽5号、任務完了。品質チェックを仰ぎたし。" report_received ashigaru5
+bash scripts/inbox_write.sh gunshi --body-file /tmp/body.txt report_received ashigaru5
 
 # Karo → Ashigaru
-bash scripts/inbox_write.sh ashigaru3 "タスクYAMLを読んで作業開始せよ。" task_assigned karo
+bash scripts/inbox_write.sh ashigaru3 --body-file /tmp/body.txt task_assigned karo
 ```
 
 Delivery is handled by `inbox_watcher.sh` (infrastructure layer).

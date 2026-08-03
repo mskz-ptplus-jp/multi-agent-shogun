@@ -5,19 +5,21 @@
 Agent-to-agent communication uses file-based mailbox:
 
 ```bash
-bash scripts/inbox_write.sh <target_agent> "<message>" <type> <from>
+bash scripts/inbox_write.sh <target_agent> --body-file <path_to_body_file> <type> <from>
 ```
+
+Write the message body to a file first (Claude Code agents can use the Write tool, which never touches a shell), then pass its path. This avoids the shell mangling backticks, `$(...)`, `$VAR`, and quotes inside the message.
 
 Examples:
 ```bash
 # Shogun → Karo
-bash scripts/inbox_write.sh karo "cmd_048を書いた。実行せよ。" cmd_new shogun
+bash scripts/inbox_write.sh karo --body-file /tmp/body.txt cmd_new shogun
 
 # Ashigaru → Karo
-bash scripts/inbox_write.sh karo "足軽5号、任務完了。報告YAML確認されたし。" report_received ashigaru5
+bash scripts/inbox_write.sh karo --body-file /tmp/body.txt report_received ashigaru5
 
 # Karo → Ashigaru
-bash scripts/inbox_write.sh ashigaru3 "タスクYAMLを読んで作業開始せよ。" task_assigned karo
+bash scripts/inbox_write.sh ashigaru3 --body-file /tmp/body.txt task_assigned karo
 ```
 
 Delivery is handled by `inbox_watcher.sh` (infrastructure layer).
@@ -112,8 +114,10 @@ Race condition is eliminated: context reset wipes old context. Agent re-reads YA
 ### Sending Messages
 
 ```bash
-bash scripts/inbox_write.sh <target> "<message>" <type> <from>
+bash scripts/inbox_write.sh <target> --body-file <path_to_body_file> <type> <from>
 ```
+
+Write the body to a file first (Write tool for Claude Code agents), then pass its path — this keeps the message off the shell command line entirely.
 
 **No sleep interval needed.** No delivery confirmation needed. Multiple sends can be done in rapid succession — flock handles concurrency.
 
@@ -122,8 +126,10 @@ bash scripts/inbox_write.sh <target> "<message>" <type> <from>
 After writing report YAML, notify Karo:
 
 ```bash
-bash scripts/inbox_write.sh karo "足軽{N}号、任務完了でござる。報告書を確認されよ。" report_received ashigaru{N}
+bash scripts/inbox_write.sh karo --body-file /tmp/body.txt report_received ashigaru{N}
 ```
+
+(where `/tmp/body.txt` holds e.g. 「足軽{N}号、任務完了でござる。報告書を確認されよ。」)
 
 That's it. No state checking, no retry, no delivery verification.
 The inbox_write guarantees persistence. inbox_watcher handles delivery.

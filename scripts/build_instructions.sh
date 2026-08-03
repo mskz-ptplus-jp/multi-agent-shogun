@@ -47,6 +47,29 @@ normalize_generated_markdown() {
     mv "$tmp_path" "$output_path"
 }
 
+# Function: verify_generated_frontmatter
+# Description: Fails the build if any instructions/generated/*.md file is missing its
+# `role:` frontmatter line. Guards against silent extraction failures like the CRLF bug
+# that dropped frontmatter from every generated file without raising an error.
+verify_generated_frontmatter() {
+    local failed=0
+    local f
+
+    for f in "$OUTPUT_DIR"/*.md; do
+        [ -f "$f" ] || continue
+        if ! grep -q '^role:' "$f"; then
+            echo "  ❌ Missing 'role:' frontmatter: $f" >&2
+            failed=1
+        fi
+    done
+
+    if [ "$failed" -eq 1 ]; then
+        echo "❌ Frontmatter verification failed. See errors above." >&2
+        exit 1
+    fi
+    echo "  ✅ Frontmatter verification passed"
+}
+
 # ============================================================
 # Helper function: Build a complete instruction file
 # ============================================================
@@ -60,8 +83,10 @@ build_instruction_file() {
     echo "Building: $output_filename (CLI: $cli_type, Role: $role)"
 
     # Extract YAML front matter from original file
+    # Strip trailing \r before matching so CRLF source files (e.g. instructions/ashigaru.md)
+    # still hit the `---` delimiter and don't leave embedded \r in the extracted body.
     if [ -f "$original_file" ]; then
-        awk '/^---$/{if(++n==2) {print "---"; exit} if(n==1) next} n==1' "$original_file" > "$output_path"
+        awk '{sub(/\r$/, "")} /^---$/{if(++n==2) {print "---"; exit} if(n==1) next} n==1' "$original_file" > "$output_path"
         echo "" >> "$output_path"
     else
         # Minimal YAML front matter
@@ -609,6 +634,8 @@ generate_agents_md
 generate_copilot_instructions
 generate_kimi_instructions
 generate_opencode_agents
+
+verify_generated_frontmatter
 
 echo ""
 echo "=== Build Complete ==="

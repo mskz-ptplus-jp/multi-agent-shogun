@@ -73,7 +73,7 @@ workflow:
     target: gunshi
     method: "bash scripts/inbox_write.sh"
     mandatory: true
-    note: "Changed from karo to gunshi. Gunshi now handles quality check + dashboard."
+    note: "Changed from karo to gunshi. Gunshi now handles quality check."
   - step: 9.5
     action: check_inbox
     target: "queue/inbox/ashigaru{N}.yaml"
@@ -179,10 +179,11 @@ date "+%Y-%m-%dT%H:%M:%S"
 After writing report YAML, notify Gunshi (NOT Karo):
 
 ```bash
-bash scripts/inbox_write.sh gunshi "足軽{N}号、任務完了でござる。品質チェックを仰ぎたし。" report_received ashigaru{N}
+bash scripts/inbox_write.sh gunshi --body-file /tmp/body.txt report_received ashigaru{N}
 ```
+(where `/tmp/body.txt` holds e.g. 「足軽{N}号、任務完了でござる。品質チェックを仰ぎたし。」— write it with the Write tool first, then pass its path; this keeps the message off the shell command line.)
 
-Gunshi now handles quality check and dashboard aggregation. No state checking, no retry, no delivery verification.
+Gunshi now handles quality check. dashboard.md の平時の唯一の書き手は足軽7号であり、軍師が直接書くのはQC集約時に限る。No state checking, no retry, no delivery verification.
 The inbox_write guarantees persistence. inbox_watcher handles delivery.
 
 ## Report Format
@@ -271,9 +272,14 @@ Act without waiting for Karo's instruction:
 1. Self-review deliverables (re-read your output)
 2. **Purpose validation**: Read `parent_cmd` in `queue/shogun_to_karo.yaml` and verify your deliverable actually achieves the cmd's stated purpose. If there's a gap between the cmd purpose and your output, note it in the report under `purpose_gap:`.
 3. Write report YAML
-4. Notify Gunshi via inbox_write
-5. **Check own inbox** (MANDATORY): Read `queue/inbox/ashigaru{N}.yaml`, process any `read: false` entries
-6. (No delivery verification needed — inbox_write guarantees persistence)
+4. **Update your own task YAML status to `done`**: Edit `queue/tasks/ashigaru{N}.yaml`, set `status: done`. Do this before notifying Gunshi.
+5. **Clear `@current_task`**: `tmux set-option -p @current_task ""`
+6. **If the project has a git repo and this was article/documentation work**: commit and push your changes.
+7. **If the project has a build system** (e.g. `npm run build`): run it and verify success; report any failure in the report YAML.
+8. **If this is an SEO project**: append completed keywords to `done_keywords.txt`.
+9. Notify Gunshi via inbox_write
+10. **Check own inbox** (MANDATORY): Read `queue/inbox/ashigaru{N}.yaml`, process any `read: false` entries
+11. (No delivery verification needed — inbox_write guarantees persistence)
 
 **Quality assurance:**
 - After modifying files → verify with Read
