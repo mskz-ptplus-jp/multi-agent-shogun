@@ -1,13 +1,21 @@
 #!/usr/bin/env bats
-# test_watcher_supervisor.bats — start_watcher_if_missing unit tests
+# test_watcher_supervisor.bats — watcher_supervisor.sh unit tests (cmd_415 rewrite)
 #
-# Tests the flock-protected start_watcher_if_missing logic via mocking.
+# cmd_415により、「既に居るか」の判定はpane文字列/pgrepから
+# watcher_lock_is_held (flockベース、agent名一つが主キー) へ移った。
+# supervisor 自身はもう「確かめてから起こす」を行わず、ただ起こす
+# だけでよい(子が自ら退く)。ここでの watcher_lock_is_held チェックは
+# 無駄なforkを避ける早見にすぎず、正しさの根拠ではない。
 #
 # Test cases:
 #   T-WS-001: pane does not exist → returns 0, no watcher started
-#   T-WS-002: watcher already running for correct pane → no duplicate started
-#   T-WS-003: lockfile path follows pattern /tmp/shogun_watcher_start_{agent}.lock
-#   T-WS-004: no existing watcher → watcher is started
+#   T-WS-002: watcher_lock_is_held=held(別pane表記でも) → 二つ目は起こさぬ
+#   T-WS-003: watcher_lock_is_held=not held → watcher is started
+#   T-WS-004: stall_watcher lock held → not launched again
+#   T-WS-005: stall_watcher lock not held → launched via nohup
+#   T-WS-006 (cmd_415 §2-2): 重複2件以上を検知 → 家老へinbox_write。killは一切せぬ
+#   T-WS-007 (cmd_415 §2-2): 重複なし(1件のみ) → 知らせを送らぬ
+#   T-WS-008: SKIP 0件
 
 PROJECT_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
 SUPERVISOR_SCRIPT="$PROJECT_ROOT/scripts/watcher_supervisor.sh"
@@ -26,48 +34,30 @@ sleep 60
 MOCK
     chmod +x "$TEST_TMP/scripts/inbox_watcher.sh"
 
-    # Default mock: pane does NOT exist
-    MOCK_PANE_EXISTS=0
+    # Mock inbox_write.sh — records calls (for duplicate-notification tests)
+    cat > "$TEST_TMP/scripts/inbox_write.sh" << 'MOCK'
+#!/bin/bash
+echo "ARGS: $@" >> "$(dirname "$0")/../inbox_write_calls.log"
+if [ "$2" = "--body-file" ]; then
+    echo "BODY:" >> "$(dirname "$0")/../inbox_write_calls.log"
+    cat "$3" >> "$(dirname "$0")/../inbox_write_calls.log"
+fi
+MOCK
+    chmod +x "$TEST_TMP/scripts/inbox_write.sh"
 
-    # Default mock: no existing watcher pgrep hit
-    MOCK_PGREP_CORRECT=1
-    MOCK_PGREP_STALE=1
+    MOCK_PANE_EXISTS=0
 }
 
 teardown() {
     rm -rf "$TEST_TMP"
 }
 
-# Source the function under test with mocked dependencies injected via env overrides.
-# We source the function definitions only, then call start_watcher_if_missing directly.
-source_supervisor_functions() {
-    # Override pane_exists and pgrep with shell functions in the current subshell.
-    pane_exists() {
-        return $MOCK_PANE_EXISTS
-    }
-
-    pgrep() {
-        # Distinguish correct-pane vs stale-pane pgrep call by argument pattern
-        local args="$*"
-        if echo "$args" | grep -q "( |\$)"; then
-            # correct-pane pattern (has trailing space or end anchor)
-            return $MOCK_PGREP_CORRECT
-        else
-            return $MOCK_PGREP_STALE
-        fi
-    }
-
-    ensure_inbox_file() {
-        local agent="$1"
-        touch "$TEST_TMP/queue/inbox/${agent}.yaml"
-    }
-
-    # Load only the start_watcher_if_missing function definition from the script.
-    # We extract and eval it to avoid running the infinite loop at the bottom.
-    eval "$(
-        awk '/^start_watcher_if_missing\(\)/{p=1} p{print} /^\}$/{if(p){p=0}}' \
-            "$SUPERVISOR_SCRIPT"
-    )"
+# Load only the requested function definition(s) from the script, skipping the
+# top-level `set -euo pipefail` / source / main-loop lines that would otherwise
+# run when eval'd standalone.
+extract_fn() {
+    local fn="$1"
+    awk -v fn="^${fn}\\\\(\\\\)" '$0 ~ fn{p=1} p{print} /^\}$/{if(p){p=0}}' "$SUPERVISOR_SCRIPT"
 }
 
 # ---------------------------------------------------------------------------
@@ -75,18 +65,14 @@ source_supervisor_functions() {
 # ---------------------------------------------------------------------------
 @test "T-WS-001: pane does not exist returns 0 and does not start watcher" {
     (
-        export MOCK_PANE_EXISTS=1   # non-zero = pane missing
-
         pane_exists() { return 1; }
         ensure_inbox_file() { :; }
+        watcher_lock_is_held() { return 1; }
 
         watcher_started=0
         nohup() { watcher_started=1; }
 
-        eval "$(
-            awk '/^start_watcher_if_missing\(\)/{p=1} p{print} /^\}$/{if(p){p=0}}' \
-                "$SUPERVISOR_SCRIPT"
-        )"
+        eval "$(extract_fn start_watcher_if_missing)"
 
         start_watcher_if_missing "ashigaru1" "multiagent:agents.1" "/tmp/test_ws_001.log"
         result=$?
@@ -97,93 +83,139 @@ source_supervisor_functions() {
 }
 
 # ---------------------------------------------------------------------------
-# T-WS-002: watcher already running for correct pane → no duplicate started
+# T-WS-002: watcher_lock_is_held=held (別pane表記を名乗っても) → 起こさぬ
 # ---------------------------------------------------------------------------
-@test "T-WS-002: watcher already running for correct pane does not start duplicate" {
+@test "T-WS-002: lock already held (even under a different pane notation) skips launch" {
     local launched_log="$TEST_TMP/watcher_launched.log"
 
-    # Run a subprocess that:
-    #   - pane exists
-    #   - correct-pane pgrep returns 0 (watcher running)
-    #   - records if inbox_watcher.sh gets executed
     (
         pane_exists() { return 0; }
         ensure_inbox_file() { touch "$TEST_TMP/queue/inbox/${1}.yaml"; }
 
-        pgrep() {
-            # Simulate: correct-pane watcher IS running
-            return 0
-        }
+        # 別pane表記で起こそうとしても、鍵は agent名だけで判ずる → held=真
+        watcher_lock_is_held() { return 0; }
 
         nohup_called=0
-        # Override nohup so we can detect if watcher would be launched
         nohup() { nohup_called=1; echo "$@" >> "$launched_log"; }
 
-        eval "$(
-            awk '/^start_watcher_if_missing\(\)/{p=1} p{print} /^\}$/{if(p){p=0}}' \
-                "$SUPERVISOR_SCRIPT"
-        )"
+        eval "$(extract_fn start_watcher_if_missing)"
 
-        start_watcher_if_missing "ashigaru1" "multiagent:agents.1" "/tmp/test_ws_002.log"
+        start_watcher_if_missing "ashigaru1" "multiagent:agents.1.alt-notation" "/tmp/test_ws_002.log"
 
-        # If launched_log was created, a duplicate was (incorrectly) started
         [ ! -f "$launched_log" ]
     )
 }
 
 # ---------------------------------------------------------------------------
-# T-WS-003: lockfile path follows /tmp/shogun_watcher_start_{agent}.lock
+# T-WS-003: watcher_lock_is_held=not held → inbox_watcher launched
 # ---------------------------------------------------------------------------
-@test "T-WS-003: lockfile path follows /tmp/shogun_watcher_start_{agent}.lock pattern" {
-    local agent="ashigaru3"
-    local expected_lockfile="/tmp/shogun_watcher_start_${agent}.lock"
-
-    # Confirm the script contains the expected lockfile pattern for any agent name
-    grep -q 'lockfile="/tmp/shogun_watcher_start_\${agent}.lock"' "$SUPERVISOR_SCRIPT"
-}
-
-# ---------------------------------------------------------------------------
-# T-WS-004: no existing watcher → watcher is started (nohup bash ... invoked)
-# ---------------------------------------------------------------------------
-@test "T-WS-004: no existing watcher causes inbox_watcher to be launched" {
+@test "T-WS-003: lock not held causes inbox_watcher to be launched" {
     local launched_log="$TEST_TMP/watcher_launched.log"
-    local lockfile="/tmp/shogun_watcher_start_ashigaru4_$$_test.lock"
-
-    # Clean up stray lockfile from a previous failed run
-    rm -f "$lockfile"
 
     (
         pane_exists() { return 0; }
         ensure_inbox_file() { touch "$TEST_TMP/queue/inbox/${1}.yaml"; }
-
-        pgrep() {
-            # No watcher running
-            return 1
-        }
+        watcher_lock_is_held() { return 1; }
 
         tmux() {
-            # Stub tmux show-options for @agent_cli
             echo "codex"
         }
 
-        # Override nohup + bash to capture the launch without actually spawning
         nohup() {
             echo "launched: $*" >> "$launched_log"
         }
 
-        eval "$(
-            awk '/^start_watcher_if_missing\(\)/{p=1} p{print} /^\}$/{if(p){p=0}}' \
-                "$SUPERVISOR_SCRIPT"
-        )"
+        eval "$(extract_fn start_watcher_if_missing)"
 
-        # Use a test-specific lockfile to avoid collision with real supervisors
-        # We re-define the lockfile variable inside the function scope by
-        # calling with a modified env. Since lockfile is a local var built
-        # from agent name, use a unique agent name for isolation.
         start_watcher_if_missing "ashigaru4_$$_test" "multiagent:agents.4" "$launched_log"
     )
 
-    # A launched entry should exist in the log
     [ -f "$launched_log" ]
     grep -q "launched:" "$launched_log"
+}
+
+# ---------------------------------------------------------------------------
+# T-WS-004: stall_watcher lock held → not launched again
+# ---------------------------------------------------------------------------
+@test "T-WS-004: stall_watcher lock already held does not start a duplicate" {
+    (
+        SCRIPT_DIR="$TEST_TMP"
+        watcher_lock_is_held() { return 0; }
+        nohup() { echo "launched: $*" >> "$TEST_TMP/stall_launched.log"; }
+
+        eval "$(extract_fn start_stall_watcher_if_missing)"
+
+        start_stall_watcher_if_missing
+
+        [ ! -f "$TEST_TMP/stall_launched.log" ]
+    )
+}
+
+# ---------------------------------------------------------------------------
+# T-WS-005: stall_watcher lock not held → launched via nohup
+# ---------------------------------------------------------------------------
+@test "T-WS-005: stall_watcher lock not held is launched" {
+    (
+        SCRIPT_DIR="$TEST_TMP"
+        watcher_lock_is_held() { return 1; }
+        nohup() { echo "launched: $*" >> "$TEST_TMP/stall_launched.log"; }
+
+        eval "$(extract_fn start_stall_watcher_if_missing)"
+
+        start_stall_watcher_if_missing
+
+        [ -f "$TEST_TMP/stall_launched.log" ]
+        grep -q "stall_watcher.sh" "$TEST_TMP/stall_launched.log"
+    )
+}
+
+# ---------------------------------------------------------------------------
+# T-WS-006 (cmd_415 §2-2): 重複2件以上を検知 → 家老へ知らせ。killせぬ(D006)
+# ---------------------------------------------------------------------------
+@test "T-WS-006: duplicate watchers detected notifies karo and never kills" {
+    (
+        SCRIPT_DIR="$TEST_TMP"
+        DUP_NOTIFY_COOLDOWN_SEC=1800
+        agent_registry_multiagent_agents() { echo "ashigaru1"; }
+        count_project_inbox_watchers() { echo 2; }
+        kill_called=0
+        kill() { kill_called=1; }
+        pkill() { kill_called=1; }
+
+        eval "$(extract_fn notify_karo_duplicate)"
+        eval "$(extract_fn check_watcher_duplicates)"
+
+        check_watcher_duplicates
+
+        [ -f "$TEST_TMP/inbox_write_calls.log" ]
+        grep -q "karo" "$TEST_TMP/inbox_write_calls.log"
+        grep -q "ashigaru1" "$TEST_TMP/inbox_write_calls.log"
+        [ "$kill_called" -eq 0 ]
+    )
+}
+
+# ---------------------------------------------------------------------------
+# T-WS-007 (cmd_415 §2-2): 重複なし(1件のみ) → 知らせを送らぬ
+# ---------------------------------------------------------------------------
+@test "T-WS-007: no duplicate (single live watcher) never notifies" {
+    (
+        SCRIPT_DIR="$TEST_TMP"
+        DUP_NOTIFY_COOLDOWN_SEC=1800
+        agent_registry_multiagent_agents() { echo "ashigaru1"; }
+        count_project_inbox_watchers() { echo 1; }
+
+        eval "$(extract_fn notify_karo_duplicate)"
+        eval "$(extract_fn check_watcher_duplicates)"
+
+        check_watcher_duplicates
+
+        [ ! -f "$TEST_TMP/inbox_write_calls.log" ]
+    )
+}
+
+# ---------------------------------------------------------------------------
+# T-WS-008: SKIP 0件
+# ---------------------------------------------------------------------------
+@test "T-WS-008: this test file uses no bats 'skip' anywhere (SKIP must be 0)" {
+    ! grep -qE '^\s*skip\b' "$BATS_TEST_FILENAME"
 }

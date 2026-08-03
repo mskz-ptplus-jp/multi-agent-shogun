@@ -44,6 +44,15 @@ if [ "${__INBOX_WATCHER_TESTING__:-}" != "1" ]; then
         exit 1
     fi
 
+    # ─── 鍵が先、仕事は後 (cmd_415) ───
+    # inbox の初期化やログより前にflockを取る。取れなければ、既に同胞の
+    # 見張りが走っておるということ。静かに退く(inbox・ログには一切触れぬ)。
+    source "$SCRIPT_DIR/lib/watcher_lock.sh"
+    if ! watcher_lock_acquire "$AGENT_ID" "$PANE_TARGET"; then
+        echo "[$(date)] [SKIP] ${AGENT_ID} の見張りは既に走っておる。退く。" >&2
+        exit 0
+    fi
+
     # Initialize inbox if not exists
     if [ ! -f "$INBOX" ]; then
         mkdir -p "$(dirname "$INBOX")"
