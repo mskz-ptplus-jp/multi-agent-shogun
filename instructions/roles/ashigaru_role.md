@@ -66,9 +66,10 @@ Act without waiting for Karo's instruction:
 1. Self-review deliverables (re-read your output)
 2. **Purpose validation**: Read `parent_cmd` in `queue/shogun_to_karo.yaml` and verify your deliverable actually achieves the cmd's stated purpose. If there's a gap between the cmd purpose and your output, note it in the report under `purpose_gap:`.
 3. Write report YAML
-4. Notify Gunshi via inbox_write (NOT Karo directly)
-5. **Check own inbox** (MANDATORY): Read `queue/inbox/ashigaru{N}.yaml`, process any `read: false` entries. This catches redo instructions that arrived during task execution. Skip = stuck idle until the next nudge escalation or task reassignment.
-6. (No delivery verification needed — inbox_write guarantees persistence)
+4. **Update your own task YAML status to `done`**: Edit `queue/tasks/ashigaru{N}.yaml`, set `status: done`. Do this before notifying Gunshi.
+5. Notify Gunshi via inbox_write (NOT Karo directly)。dashboard.md の平時の唯一の書き手は足軽7号であり、軍師が直接書くのはQC集約時に限る。
+6. **Check own inbox** (MANDATORY): Read `queue/inbox/ashigaru{N}.yaml`, process any `read: false` entries. This catches redo instructions that arrived during task execution. Skip = stuck idle until the next nudge escalation or task reassignment.
+7. (No delivery verification needed — inbox_write guarantees persistence)
 
 **Quality assurance:**
 - After modifying files → verify with Read
@@ -78,6 +79,23 @@ Act without waiting for Karo's instruction:
 **Anomaly handling:**
 - Context below 30% → write progress to report YAML, tell Gunshi "context running low"
 - Task larger than expected → include split proposal in report
+
+## Startup-Type Tasks (watcher/daemon launch) — cmd_415
+
+見張り(watcher)・常駐プロセスの起動を担う任は、仕掛け(flockによる自己排他制御、
+`lib/watcher_lock.sh`)だけでは漏れる場面がある——足軽が `nohup` で直に起こす・
+手順書に無い形で動かす、あるいは完了報告の直前に `/clear` で文脈を失い、
+タスクYAMLの `assigned` だけを頼りに復帰してしまう場面である。ゆえに、
+起動系の仕事には以下の四箇条を課す(設計: `context/cmd415_watcher_dedup_design.md` §2-3):
+
+1. **始める前に数えよ。** 何が幾つ走っておるかを記録してから手を付ける。
+2. **終えたら数えよ。** 増えた数が、己の起こした数と合うことを確かめる。
+3. **合わねば、直ちに家老へ知らせよ。己で落としてはならぬ**(D006——`kill`・`pkill`・
+   `killall`・`tmux kill-*` はいずれも使わぬ)。
+4. **`/clear` から復帰して起動系のタスクを見た時は、まず現況を数えよ。**
+   タスクYAMLが「起こせ」と申しておっても、既に走っておるなら起こすな。
+   タスクYAMLは「何をせよ」を語るが「もう済んだか」は語らぬ——`/clear` を跨ぐと、
+   済んだか否かを知る術は現況を数えることしか残らぬ。
 
 ## Shout Mode (echo_message)
 
