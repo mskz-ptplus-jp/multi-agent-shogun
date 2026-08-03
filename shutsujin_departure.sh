@@ -482,6 +482,28 @@ _preflight_agents_md_staleness() {
     return 0   # 常に成功（起動を止めない）
 }
 
+# dashboard.md⇔queueの食い違い、およびinstructions二系統(手順書ペア)の食い違いを検知する
+# （cmd_401-A: 軍師設計 context/cmd401_dashboard_freshness_design.md）。
+# 本命は家老のワークフロー内(報告受領後。instructions/karo.md step 11.8)であり、
+# ここは長時間の出陣停止を挟んだ場合の取りこぼしを拾う補助である。
+# 他のpreflight同様、出陣を止めない（警告のみ・非致命）。スクリプト不在時はスキップ。
+_preflight_dashboard_freshness() {
+    local checker="$SCRIPT_DIR/scripts/dashboard_freshness_check.py"
+    [ -f "$checker" ] || return 0
+
+    local py="$SCRIPT_DIR/.venv/bin/python3"
+    [ -x "$py" ] || py="python3"
+
+    local output
+    output="$("$py" "$checker" all 2>&1)"
+    if [ "$?" -ne 0 ] && [ -n "$output" ]; then
+        while IFS= read -r line; do
+            log_warn "  └─ $line"
+        done <<< "$output"
+    fi
+    return 0   # 常に成功（起動を止めない）
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 2: キューディレクトリ確保 + リセット（--clean時のみリセット）
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1075,6 +1097,9 @@ NINJA_EOF
 
     # AGENTS.md鮮度preflight（cmd_393-C: 軍師REC-393）— 警告のみ・出陣は止めない
     _preflight_agents_md_staleness
+
+    # dashboard⇔queue・instructions二系統 鮮度preflight（cmd_401-A）— 警告のみ・出陣は止めない
+    _preflight_dashboard_freshness
 
     # STEP 6.7 は廃止 — CLAUDE.md Session Start (step 1: tmux agent_id) で各自が自律的に
     # 自分のinstructions/*.mdを読み込む。検証済み (2026-02-08)。

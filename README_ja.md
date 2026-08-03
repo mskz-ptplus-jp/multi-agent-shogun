@@ -773,6 +773,8 @@ Phase 2はidleフラグファイル（`/tmp/shogun_idle_{agent}`）でbusy/idle�
 
 > **なぜnudge完全撲滅できないのか？** Claude CodeのStop hookはターン終了時にしか発火しない。idleのエージェント（プロンプトで待機中）はターンが終了しないため、inboxチェックを発火させるhookがない。将来 `Notification` hookの `idle_prompt` タイプがブロック対応になるか、定期タイマーhookが追加されれば解決可能。
 
+> **hookのパスは作業ディレクトリに依存させない。** `.claude/settings.json` の `SessionStart`・`Stop` hookコマンドはスクリプトを `${CLAUDE_PROJECT_DIR}` 経由で参照する（例: `bash "${CLAUDE_PROJECT_DIR}/scripts/stop_hook_inbox.sh"`）。`bash scripts/stop_hook_inbox.sh` のような素の相対パスは使わない。Claude Codeはhook起動のたびに、エージェントの現在の作業ディレクトリに関わらず、プロジェクトルートへの絶対パスを環境変数 `CLAUDE_PROJECT_DIR` として渡す。相対パスのままだと、エージェントがサブプロジェクト（例: `projects/data/...`）へ`cd`した際に静かに失敗する。これはクローン/マシンをまたいだ移植性にも寄与する——hookコマンドにクローン固有の絶対パスを直に埋め込んではならない。詳細: [docs.claude.com/en/docs/claude-code/hooks](https://docs.claude.com/en/docs/claude-code/hooks)。
+
 `config/settings.yaml` で設定:
 ```yaml
 asw_phase: 2   # Claude Code環境では推奨

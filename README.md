@@ -770,6 +770,8 @@ Phase 2 uses the idle flag file (`/tmp/shogun_idle_{agent}`) to distinguish busy
 
 > **Why can't nudges be fully eliminated?** Claude Code's Stop hook only fires at turn end. An idle agent (sitting at the prompt) has no turn ending, so there's no hook to trigger inbox checks. A future `Notification` hook with `idle_prompt` blocking support or a periodic timer hook could solve this.
 
+> **Hook paths must be working-directory independent.** `.claude/settings.json`'s `SessionStart` and `Stop` hook commands reference scripts via `${CLAUDE_PROJECT_DIR}` (e.g. `bash "${CLAUDE_PROJECT_DIR}/scripts/stop_hook_inbox.sh"`), not a bare relative path like `bash scripts/stop_hook_inbox.sh`. Claude Code exports `CLAUDE_PROJECT_DIR` as an absolute path to the project root on every hook invocation regardless of the agent's current working directory — a relative path silently fails whenever an agent `cd`s into a subproject (e.g. `projects/data/...`). This also makes the setting portable across clones/machines: never hardcode a clone-specific absolute path into hook commands. See [docs.claude.com/en/docs/claude-code/hooks](https://docs.claude.com/en/docs/claude-code/hooks).
+
 Configure in `config/settings.yaml`:
 ```yaml
 asw_phase: 2   # Recommended for Claude Code setups
