@@ -57,6 +57,7 @@
 !lib/ntfy_auth.sh
 !lib/agent_status.sh
 !lib/agent_registry.sh
+!lib/watcher_lock.sh
 
 # Multi-CLI: Codex auto-load file
 !AGENTS.md
@@ -184,6 +185,10 @@ logs/
 
 # Python venv (explicit deny — whitelist patterns like LICENSE leak through !*/)
 .venv/
+
+# Watcher locks/status (cmd_415, explicit deny — machine-local, other clones
+# would read a dead machine's PID otherwise)
+run/
 
 # Test specs
 !tests/specs/
