@@ -44,6 +44,31 @@ esac
 
 INBOX="$SCRIPT_DIR/queue/inbox/${TARGET}.yaml"
 LOCKFILE="${INBOX}.lock"
+LOCK_DIR="${LOCKFILE}.d"
+
+# Single EXIT trap, installed once, here, covering every exit path (usage
+# errors, validation rejects, retry-loop success/failure). bash traps do not
+# stack — a later `trap ... EXIT` replaces this one instead of adding to it,
+# so nothing else in this script may call `trap ... EXIT` or `trap - EXIT`
+# after this point (cmd_399-C: a prior version set a cleanup trap here AND
+# again inside the retry loop, and cleared it at the end of each retry
+# attempt, so on the normal success path the cleanup trap never ran — the
+# --body-stdin temp file was left behind on every send).
+STDIN_TMP_FILE=""
+
+_release_lock() {
+    if command -v flock &>/dev/null; then
+        exec 200>&-
+    fi
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+}
+
+_cleanup() {
+    _release_lock
+    [ -n "$STDIN_TMP_FILE" ] && rm -f "$STDIN_TMP_FILE"
+    return 0
+}
+trap _cleanup EXIT
 
 # Validate arguments
 if [ -z "$TARGET" ] || [ -z "$TYPE" ] || [ -z "$FROM" ]; then
@@ -78,7 +103,8 @@ if [ "$BODY_MODE" = "stdin" ]; then
         echo "[inbox_write] ERROR: mktemp failed while capturing --body-stdin" >&2
         exit 1
     }
-    trap 'rm -f "$STDIN_TMP_FILE"' EXIT
+    # Cleanup (rm -f "$STDIN_TMP_FILE") is handled by the single _cleanup
+    # trap installed above — do not add another EXIT trap here (see note).
     # Redirect-form cat, NOT $(cat) — command substitution strips trailing
     # newlines (cmd399 design doc §3-2 pitfall).
     cat > "$STDIN_TMP_FILE"
@@ -161,7 +187,8 @@ MSG_ID="msg_$(date +%Y%m%d_%H%M%S)_$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 TIMESTAMP=$(date "+%Y-%m-%dT%H:%M:%S")
 
 # Cross-process lock: mkdir coordinates with OpenCode tools; flock is added when available.
-LOCK_DIR="${LOCKFILE}.d"
+# (LOCK_DIR and _release_lock are defined near the top of this script,
+# alongside the single EXIT trap — see the note there.)
 
 _acquire_lock() {
     local i=0
@@ -181,20 +208,12 @@ _acquire_lock() {
     return 0
 }
 
-_release_lock() {
-    if command -v flock &>/dev/null; then
-        exec 200>&-
-    fi
-    rmdir "$LOCK_DIR" 2>/dev/null || true
-}
-
 # Atomic write with lock (3 retries)
 attempt=0
 max_attempts=3
 
 while [ $attempt -lt $max_attempts ]; do
     if _acquire_lock; then
-        trap _release_lock EXIT
         # All shell values are passed via environment variables, and the
         # python code string is single-quoted (no bash expansion inside
         # single quotes), so backticks / $(...) inside CONTENT etc. can
@@ -279,8 +298,14 @@ except Exception as e:
         else
             STATUS=$?
         fi
+        # Release the lock now so a retry (on failure) can re-acquire it.
+        # Do NOT `trap - EXIT` here — that would disarm the single cleanup
+        # trap installed near the top of this script and leave the
+        # --body-stdin temp file behind on the success path (cmd_399-C).
+        # _release_lock is idempotent (rmdir ... || true; closing an
+        # already-closed fd 200 is a no-op), so the cleanup trap calling it
+        # again at EXIT is harmless.
         _release_lock
-        trap - EXIT
         [ $STATUS -eq 0 ] && exit 0
         attempt=$((attempt + 1))
         [ $attempt -lt $max_attempts ] && sleep 1

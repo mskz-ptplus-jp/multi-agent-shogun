@@ -9,8 +9,12 @@ tmux send-keys で直接メッセージを送ることは禁止。
 ## 使い方
 
 ```bash
-bash scripts/inbox_write.sh <target_agent> "<message>" <type> <from>
+bash scripts/inbox_write.sh <target_agent> --body-file <path_to_body_file> <type> <from>
 ```
+
+本文はまずファイルへ書き(Claude Codeエージェントなら Write ツールでよい。シェルを一切通らぬ)、
+そのパスを渡すこと。バッククォート・`$(...)`・`$VAR`・引用符が本文中にあっても
+シェルに晒されないため壊れない。
 
 ### type 一覧
 
@@ -25,7 +29,10 @@ bash scripts/inbox_write.sh <target_agent> "<message>" <type> <from>
 ### 例
 
 ```bash
-bash scripts/inbox_write.sh karo "cmd_048を書いた。実行せよ。" cmd_new shogun
-bash scripts/inbox_write.sh ashigaru3 "タスクYAMLを読んで作業開始せよ。" task_assigned karo
-bash scripts/inbox_write.sh gunshi "足軽5号、任務完了。品質チェックを仰ぎたし。" report_received ashigaru5
+bash scripts/inbox_write.sh karo --body-file /tmp/body.txt cmd_new shogun
+bash scripts/inbox_write.sh ashigaru3 --body-file /tmp/body.txt task_assigned karo
+bash scripts/inbox_write.sh gunshi --body-file /tmp/body.txt report_received ashigaru5
 ```
+
+(`/tmp/body.txt`にはそれぞれ「cmd_048を書いた。実行せよ。」「タスクYAMLを読んで作業開始せよ。」
+「足軽5号、任務完了。品質チェックを仰ぎたし。」を書いておく。)

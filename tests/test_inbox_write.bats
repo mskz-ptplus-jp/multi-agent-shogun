@@ -795,6 +795,43 @@ EOF
     [ "$status" -ne 0 ]
 }
 
+@test "T-040 (cmd_399-C / gunshi QC399B-1): --body-stdin leaves no temp file behind on success" {
+    # gunshi's measurement method: empty TMPDIR, send, count files after.
+    # inbox_write.sh's mktemp honors $TMPDIR, so a leaked capture file
+    # would land here. Pre-fix, the EXIT trap installed for cleanup was
+    # overwritten by `trap _release_lock EXIT` inside the retry loop and
+    # then disarmed by `trap - EXIT` right after, so it never ran on the
+    # normal success path and this file was left behind.
+    export TMPDIR="$TEST_TMPDIR/tmpdir_probe_success"
+    mkdir -p "$TMPDIR"
+
+    run bash "$TEST_INBOX_WRITE" "ashigaru3" --body-stdin "test_type" "ashigaru1" <<'BODYEOF'
+cmd_399-C temp file cleanup regression body
+BODYEOF
+    [ "$status" -eq 0 ]
+
+    leftover_count=$(find "$TMPDIR" -maxdepth 1 -type f | wc -l)
+    [ "$leftover_count" -eq 0 ]
+}
+
+@test "T-041 (cmd_399-C): --body-stdin leaves no temp file behind when rejected after capture" {
+    # --body-stdin captures stdin into the temp file BEFORE target
+    # validation runs (so a slow subprocess can't drain stdin first).
+    # An unknown target still triggers that capture, then exits 1 via the
+    # REJECTED path — cleanup must fire here too, not just on success.
+    export TMPDIR="$TEST_TMPDIR/tmpdir_probe_reject"
+    mkdir -p "$TMPDIR"
+
+    run bash "$TEST_INBOX_WRITE" "ashigaru99" --body-stdin "test_type" "ashigaru1" <<'BODYEOF'
+this send should be rejected before ever reaching python
+BODYEOF
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ "REJECTED" ]]
+
+    leftover_count=$(find "$TMPDIR" -maxdepth 1 -type f | wc -l)
+    [ "$leftover_count" -eq 0 ]
+}
+
 @test "T-038 (G399-2): successful --body-file write prints msg_id and byte count to stdout" {
     printf 'hello world' > "$TEST_TMPDIR/body_v38.txt"
     EXPECTED_BYTES=$(wc -c < "$TEST_TMPDIR/body_v38.txt" | tr -d ' ')
