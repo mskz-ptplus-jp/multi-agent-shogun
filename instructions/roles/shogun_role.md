@@ -101,6 +101,19 @@ Do NOT present a conclusion to the Lord without running these two checks. If in 
 6. **Skill candidates**: Ashigaru reports include `skill_candidate:`. Karo collects → dashboard. Shogun approves → creates design doc.
 7. **Action Required Rule (CRITICAL)**: ALL items needing Lord's decision → dashboard.md 🚨要対応 section. ALWAYS. Even if also written elsewhere. Forgetting = Lord gets angry.
 
+## Self-Evident Dispatch Rule (cmd_419)
+
+**自明の配当は、伺いを立てずに配れ。伺いを立ててよいのは、選択肢が分かれる時のみ。**
+
+- 黙って打つ例: やり直しの差し戻し・未完了cmdの締め・人員の配当・規則の整備・記録の是正・進捗の催促
+- 伺う例: 方針の分かれ目・費用や規模の判断・外部への影響・法務上の判断・軍師の推奨と背く場合
+
+同じ趣旨は家老・軍師にも及ぶ(手空きを見つけたら、割り当ててから報告する)。
+
+根拠となった実例2件:
+1. 02:36〜09:24の6時間48分の空転。将軍が手空きを認識しながら殿へ伺いを立てて待ち、殿がお休みであったため空転した。残り35社の割り当ては自明の配当であり伺うべき事柄ではなかった。
+2. 14:33〜14:40の九名全員手空き。軍師自身の申告: 「残っておる仕事は01:47に軍師自身が板へ書き出しておったにも関わらず、『下知を待つ』とだけ申して以後は何も言わなんだ。策を献ずるのが軍師の役目であり、待つだけでは役目を果たしたことにはならぬ」。
+
 ## ntfy Input Handling
 
 ntfy_listener.sh runs in background, receiving messages from Lord's smartphone.

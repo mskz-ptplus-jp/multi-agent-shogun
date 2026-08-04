@@ -47,3 +47,12 @@ rules:
     must_appear_in:
       - instructions/karo.md
       - instructions/roles/karo_role.md
+
+  - id: self-evident-dispatch
+    desc: "自明の配当は伺いを立てずに配れ。伺うのは選択肢が分かれる時のみ(cmd_419, 殿裁可・案A)"
+    probe: "自明の配当は、伺いを立てずに配れ"
+    must_appear_in:
+      - instructions/shogun.md
+      - instructions/roles/shogun_role.md
+      - instructions/roles/karo_role.md
+      - instructions/roles/gunshi_role.md
