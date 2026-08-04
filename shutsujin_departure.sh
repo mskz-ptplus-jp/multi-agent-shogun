@@ -504,6 +504,24 @@ _preflight_dashboard_freshness() {
     return 0   # 常に成功（起動を止めない）
 }
 
+# 直近のCI実行結果を確認し、成功以外なら警告する（層0・cmd_421・軍師設計
+# context/cmd421_test_execution_trigger_design.md）。走った試験の結果を誰も見ず
+# 4日間放置された実例（2026-07-31, macOS unit-tests失敗）を受けての仕掛け。
+# 他のpreflight同様、出陣を止めない（警告のみ・非致命）。gh不在／未認証時はスキップ。
+_preflight_ci_status() {
+    local checker="$SCRIPT_DIR/scripts/check_ci_status.sh"
+    [ -f "$checker" ] || return 0
+
+    local output
+    output="$(bash "$checker" 2>&1)"
+    if [ "$?" -ne 0 ] && [ -n "$output" ]; then
+        while IFS= read -r line; do
+            log_warn "  └─ $line"
+        done <<< "$output"
+    fi
+    return 0   # 常に成功（起動を止めない）
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # STEP 2: キューディレクトリ確保 + リセット（--clean時のみリセット）
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1100,6 +1118,9 @@ NINJA_EOF
 
     # dashboard⇔queue・instructions二系統 鮮度preflight（cmd_401-A）— 警告のみ・出陣は止めない
     _preflight_dashboard_freshness
+
+    # CI結果preflight（層0・cmd_421）— 警告のみ・出陣は止めない
+    _preflight_ci_status
 
     # STEP 6.7 は廃止 — CLAUDE.md Session Start (step 1: tmux agent_id) で各自が自律的に
     # 自分のinstructions/*.mdを読み込む。検証済み (2026-02-08)。

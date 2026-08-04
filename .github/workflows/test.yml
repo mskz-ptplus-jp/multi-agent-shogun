@@ -6,6 +6,10 @@ on:
       - main
       - 'feature/**'  # feature/で始まる全ブランチ
   pull_request:
+  schedule:
+    # 週次安全網（層3・cmd_421）: pushが途絶えた／CI実行環境が変わった、を拾う。
+    # 毎週月曜 00:00 UTC。日次は不要（層1のpushが主契機のため）。
+    - cron: '0 0 * * 1'
 
 jobs:
   unit-tests:
