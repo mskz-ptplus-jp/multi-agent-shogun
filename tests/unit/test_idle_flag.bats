@@ -38,6 +38,17 @@ echo "$@" >> "$(dirname "$0")/../inbox_write_calls.log"
 MOCK
     chmod +x "$TEST_HOOK_TMP/scripts/inbox_write.sh"
 
+    # Mock inotifywait — real inotifywait blocks up to the hook's hardcoded
+    # 55s --timeout waiting for inbox changes that never come in this test
+    # harness (nothing writes to $INBOX). Same pattern as
+    # test_stop_hook.bats's run_hook_fast: exit immediately so the
+    # UNREAD_COUNT==0 watch loop in stop_hook_inbox.sh falls through fast.
+    cat > "$TEST_HOOK_TMP/scripts/inotifywait" << 'MOCK'
+#!/bin/bash
+exit 1
+MOCK
+    chmod +x "$TEST_HOOK_TMP/scripts/inotifywait"
+
     mkdir -p "$TEST_HOOK_TMP/queue/inbox"
 
     # Build test harness for inbox_watcher.sh functions
@@ -107,6 +118,7 @@ teardown() {
 run_hook() {
     local json="$1"
     local agent_id="${2:-test_idle_agent}"
+    PATH="$TEST_HOOK_TMP/scripts:$PATH" \
     IDLE_FLAG_DIR="$IDLE_FLAG_DIR" \
     __STOP_HOOK_SCRIPT_DIR="$TEST_HOOK_TMP" \
     __STOP_HOOK_AGENT_ID="$agent_id" \
@@ -241,6 +253,12 @@ YAML
 @test "T-008: send_wakeup preserves idle flag after sending nudge (v4.0.1)" {
     # Create idle flag (agent was idle)
     touch "$IDLE_FLAG_DIR/shogun_idle_test_idle_agent"
+
+    # cmd_415b confirm_wait_guard: empty capture-pane is treated as "maybe
+    # awaiting confirmation" and blocks send-keys (§3-2, fail toward not
+    # sending). This test is about idle-flag lifecycle, not confirm-wait
+    # detection, so give it a benign non-empty pane state.
+    export MOCK_CAPTURE_PANE="❯ "
 
     run bash -c "
         source '$WATCHER_HARNESS'

@@ -14,12 +14,28 @@
 # 実行方法:
 #   bats tests/e2e/e2e_bloom_routing.bats
 
+# 安全化の経緯 (cmd_421 acceptance_criteria 4):
+#   TC-BLOOM-004/005は元々、本番tmuxセッション`multiagent`の実足軽ペイン
+#   (@agent_id=ashigaru4/5等)へ tmux send-keys で偽の作業コマンドを流し込み
+#   「ビジー状態」を作っていた。だがこれらのペインは素のbashではなく稼働中の
+#   エージェントCLIそのものであり、send-keysで流した文字列はCLIへの実際の
+#   入力(=偽のユーザー発話)として解釈されてしまう。これは本日発生した
+#   「足軽1号のpaneへ二重の/clearが飛んだ」事故と同じ型の危険である。
+#   → 是正: 本テストファイル専用の隔離tmuxセッションを都度生成し、
+#     実在しない架空の@agent_id(ashigaru_isotest*)を付けた素のbashペインに
+#     限定してsend-keysを送るよう書き換えた。find_agent_for_model()の候補
+#     解決はCLI_ADAPTER_SETTINGSを一時差し替えたテスト専用settings.yamlで
+#     行うため、本番の@agent_idと文字列が完全一致することは無く、実ペイン
+#     を探索・操作する経路自体が存在しない。隔離セッションはteardown()で
+#     必ず破棄する(実在の`multiagent`セッションには一切触れない)。
+
 PROJECT_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
 
 setup() {
-    # tmuxセッションの存在確認
-    if ! tmux has-session -t multiagent 2>/dev/null; then
-        skip "tmux session 'multiagent' が存在しない。VPS上でshutsuijin後に実行せよ。"
+    # tmuxコマンドの存在確認（隔離セッションを自ら作成・破棄するため、
+    # 本番セッション`multiagent`の有無には依存しない）
+    if ! command -v tmux >/dev/null 2>&1; then
+        skip "tmux が無い"
     fi
 
     # lib/cli_adapter.sh のロード
@@ -32,8 +48,63 @@ setup() {
 }
 
 teardown() {
-    # テスト後にtaskファイルをクリーンアップ
-    :
+    # 隔離テストセッション/一時settingsを後始末する。
+    # 対象は本テストが自ら作った使い捨てリソースのみ(本番`multiagent`は対象外)。
+    _bloomtest_teardown_isolated_pair
+}
+
+# ─────────────────────────────────────────────
+# 隔離テストヘルパー (TC-BLOOM-004/005専用)
+# 本番の`multiagent`セッション・実足軽ペインには一切触れない、
+# このテストファイルだけの使い捨てtmuxセッションを組み立てる。
+# ─────────────────────────────────────────────
+
+# _bloomtest_setup_isolated_pair
+# 使い捨てtmuxセッションに素のbashペインを2つ作り、実在の足軽IDと
+# 文字列が絶対に一致しない架空の@agent_idを付ける。
+_bloomtest_setup_isolated_pair() {
+    BLOOMTEST_SESSION="bloomtest_$$_${BATS_TEST_NUMBER:-0}"
+    BLOOMTEST_AGENT_A="ashigaru_isotestA_$$"
+    BLOOMTEST_AGENT_B="ashigaru_isotestB_$$"
+
+    tmux new-session -d -s "$BLOOMTEST_SESSION" -n panes -x 80 -y 20
+    tmux split-window -h -t "${BLOOMTEST_SESSION}:panes"
+
+    BLOOMTEST_PANE_A="${BLOOMTEST_SESSION}:panes.0"
+    BLOOMTEST_PANE_B="${BLOOMTEST_SESSION}:panes.1"
+
+    tmux set-option -p -t "$BLOOMTEST_PANE_A" @agent_id "$BLOOMTEST_AGENT_A"
+    tmux set-option -p -t "$BLOOMTEST_PANE_A" @agent_cli "claude"
+    tmux set-option -p -t "$BLOOMTEST_PANE_B" @agent_id "$BLOOMTEST_AGENT_B"
+    tmux set-option -p -t "$BLOOMTEST_PANE_B" @agent_cli "claude"
+}
+
+# _bloomtest_write_settings <recommended_model>
+# find_agent_for_model()専用の一時settings.yamlを書き出す。
+# cli.agentsには隔離ペインの架空IDしか存在しないため、候補解決が
+# 本番の実足軽IDへ触れる経路自体が存在しない。
+_bloomtest_write_settings() {
+    local recommended="$1"
+    BLOOMTEST_SETTINGS_FILE="$(mktemp "${BATS_TMPDIR:-/tmp}/bloomtest_settings.XXXXXX.yaml")"
+    cat > "$BLOOMTEST_SETTINGS_FILE" <<YAML
+cli:
+  agents:
+    ${BLOOMTEST_AGENT_A}:
+      model: "${recommended}"
+    ${BLOOMTEST_AGENT_B}:
+      model: "${recommended}"
+YAML
+}
+
+_bloomtest_teardown_isolated_pair() {
+    if [[ -n "${BLOOMTEST_SESSION:-}" ]]; then
+        tmux kill-session -t "$BLOOMTEST_SESSION" 2>/dev/null || true
+    fi
+    if [[ -n "${BLOOMTEST_SETTINGS_FILE:-}" && -f "$BLOOMTEST_SETTINGS_FILE" ]]; then
+        rm -f "$BLOOMTEST_SETTINGS_FILE"
+    fi
+    unset BLOOMTEST_SESSION BLOOMTEST_AGENT_A BLOOMTEST_AGENT_B
+    unset BLOOMTEST_PANE_A BLOOMTEST_PANE_B BLOOMTEST_SETTINGS_FILE
 }
 
 # ─────────────────────────────────────────────
@@ -81,91 +152,77 @@ teardown() {
 }
 
 # ─────────────────────────────────────────────
-# TC-BLOOM-004: ashigaru4ビジー + L5タスク → ashigaru5に振られる
+# TC-BLOOM-004: ビジー足軽 + L5タスク → アイドル足軽に振られる
 # kill/restart発生なし（ビジーペイン不変確認）
+#
+# 隔離版: 実足軽ペインへは一切send-keysしない。本ファイル専用の使い捨て
+# tmuxセッションに架空@agent_idのbashペインを2つ作り、片方だけをビジー
+# に見せかけて、find_agent_for_model()がアイドルの方を選ぶかを検証する。
 # ─────────────────────────────────────────────
-@test "TC-BLOOM-004: ashigaru4ビジー時、L5タスクはashigaru5に振られる" {
-    # ashigaru4のペインターゲットを取得
-    pane4=$(tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index} #{@agent_id}' \
-        | awk '$2 == "ashigaru4" {print $1}')
+@test "TC-BLOOM-004: ビジー足軽時、L5タスクはアイドル足軽に振られる" {
+    _bloomtest_setup_isolated_pair
 
-    if [[ -z "$pane4" ]]; then
-        skip "ashigaru4ペインが見つからない"
-    fi
-
-    # sleep でビジー状態を作成（teardownはtrapで保証）
-    # shellcheck disable=SC2064
-    trap "tmux send-keys -t '$pane4' '' C-c; sleep 0.3" EXIT
-    tmux send-keys -t "$pane4" "echo 'Working...'; sleep 30" Enter
-    sleep 1
-
-    # ビジー確認
-    busy_rc=0
-    agent_is_busy_check "$pane4" && true || busy_rc=$?
-    if [[ $busy_rc -ne 0 ]]; then
-        skip "ashigaru4をビジー状態にできなかった（busy_rc=${busy_rc}）"
-    fi
-
-    # L5タスクのルーティング
     recommended=$(get_recommended_model 5)
-    run find_agent_for_model "$recommended"
+    [ -n "$recommended" ]
+    _bloomtest_write_settings "$recommended"
+
+    # ペインAだけをビジーに見せかける。宛先は本テストが今作った素の
+    # bashペインであり、実在のエージェントCLIではないので、これは
+    # 単なる端末出力であって「偽の発話」にはならない。
+    tmux send-keys -t "$BLOOMTEST_PANE_A" "printf '%s\n' 'esc to interrupt'" Enter
+    sleep 0.3
+
+    busy_rc=0
+    agent_is_busy_check "$BLOOMTEST_PANE_A" && true || busy_rc=$?
+    if [[ $busy_rc -ne 0 ]]; then
+        skip "隔離ペインAをビジー状態にできなかった（busy_rc=${busy_rc}）"
+    fi
+
+    # L5タスクのルーティング（隔離settingsに差し替えて実行）
+    CLI_ADAPTER_SETTINGS="$BLOOMTEST_SETTINGS_FILE" run find_agent_for_model "$recommended"
     [ "$status" -eq 0 ]
 
-    # ashigaru4はビジーなのでashigaru5に振られるべき
-    [ "$output" = "ashigaru5" ] || \
-        { echo "期待: ashigaru5, 実際: $output"; return 1; }
+    # ペインAはビジーなのでペインB（アイドル）に振られるべき
+    [ "$output" = "$BLOOMTEST_AGENT_B" ] || \
+        { echo "期待: ${BLOOMTEST_AGENT_B}, 実際: $output"; return 1; }
 
-    # ashigaru4がまだ稼働中（kill/restartされていない）を確認
+    # ペインAがまだビジー表示のまま（kill/restartや上書きされていない）を確認
     still_busy=0
-    agent_is_busy_check "$pane4" && true || still_busy=$?
-    [[ $still_busy -eq 0 ]] || echo "WARNING: ashigaru4の状態が変化した（kill/restartの可能性）"
+    agent_is_busy_check "$BLOOMTEST_PANE_A" && true || still_busy=$?
+    [[ $still_busy -eq 0 ]] || echo "WARNING: 隔離ペインAの状態が変化した（想定外）"
 }
 
 # ─────────────────────────────────────────────
-# TC-BLOOM-005: ashigaru4/5両方ビジー + L5タスク → QUEUE（Codexに降格しない）
+# TC-BLOOM-005: ビジー足軽2名 + L5タスク → QUEUE（Codexに降格しない）
+#
+# 隔離版: TC-004と同じ使い捨てセッションを使い、両ペインをビジーに
+# 見せかける。隔離settingsのcli.agentsには架空の2エージェントしか
+# 存在しないため、フォールバック候補も尽きて確実にQUEUEへ落ちる
+# （本番のように他の実足軽へフォールバックする経路は存在しない）。
 # ─────────────────────────────────────────────
-@test "TC-BLOOM-005: Sonnet足軽全員ビジー時、QUEUEになる（Codexへの降格なし確認）" {
-    pane4=$(tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index} #{@agent_id}' \
-        | awk '$2 == "ashigaru4" {print $1}')
-    pane5=$(tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index} #{@agent_id}' \
-        | awk '$2 == "ashigaru5" {print $1}')
+@test "TC-BLOOM-005: 足軽全員ビジー時、QUEUEになる（Codexへの降格なし確認）" {
+    _bloomtest_setup_isolated_pair
 
-    if [[ -z "$pane4" || -z "$pane5" ]]; then
-        skip "ashigaru4またはashigaru5ペインが見つからない"
-    fi
-
-    # sleep でashigaru4/5をビジー状態に（teardownはtrapで保証）
-    # shellcheck disable=SC2064
-    trap "tmux send-keys -t '$pane4' '' C-c; tmux send-keys -t '$pane5' '' C-c; sleep 0.3" EXIT
-    tmux send-keys -t "$pane4" "echo 'Working...'; sleep 30" Enter
-    tmux send-keys -t "$pane5" "echo 'Working...'; sleep 30" Enter
-    sleep 1
-
-    # 両方ビジー確認
-    rc4=0; agent_is_busy_check "$pane4" && true || rc4=$?
-    rc5=0; agent_is_busy_check "$pane5" && true || rc5=$?
-
-    if [[ $rc4 -ne 0 || $rc5 -ne 0 ]]; then
-        skip "ashigaru4/5のいずれかをビジー状態にできなかった（rc4=${rc4}, rc5=${rc5}）"
-    fi
-
-    # L5タスクのルーティング
     recommended=$(get_recommended_model 5)
-    # Sonnet足軽が全員ビジー → フォールバックまたはQUEUE
-    result=$(find_agent_for_model "$recommended")
+    [ -n "$recommended" ]
+    _bloomtest_write_settings "$recommended"
 
-    # フォールバック（他のアイドル足軽）またはQUEUEが許容される
-    # Sonnet足軽でないフォールバックの場合、モデル品質の警告を出す
-    if [[ "$result" =~ ^ashigaru[1-3]$ ]]; then
-        echo "フォールバック先: $result (Sparkエージェント — 品質低下注意)"
-    elif [[ "$result" = "QUEUE" ]]; then
-        echo "QUEUE: 全足軽ビジー"
-    else
-        echo "フォールバック先: $result"
+    tmux send-keys -t "$BLOOMTEST_PANE_A" "printf '%s\n' 'esc to interrupt'" Enter
+    tmux send-keys -t "$BLOOMTEST_PANE_B" "printf '%s\n' 'esc to interrupt'" Enter
+    sleep 0.3
+
+    rc_a=0; agent_is_busy_check "$BLOOMTEST_PANE_A" && true || rc_a=$?
+    rc_b=0; agent_is_busy_check "$BLOOMTEST_PANE_B" && true || rc_b=$?
+
+    if [[ $rc_a -ne 0 || $rc_b -ne 0 ]]; then
+        skip "隔離ペインのいずれかをビジー状態にできなかった（rc_a=${rc_a}, rc_b=${rc_b}）"
     fi
 
-    # QUEUEかashigaruを返すことを確認（何もしないは×）
-    [[ "$result" = "QUEUE" ]] || [[ "$result" =~ ^ashigaru[0-9]+$ ]]
+    # L5タスクのルーティング（隔離settingsには他の候補が存在しないためQUEUE確定）
+    CLI_ADAPTER_SETTINGS="$BLOOMTEST_SETTINGS_FILE" run find_agent_for_model "$recommended"
+    [ "$status" -eq 0 ]
+    [ "$output" = "QUEUE" ] || \
+        { echo "期待: QUEUE, 実際: $output"; return 1; }
 }
 
 # ─────────────────────────────────────────────
