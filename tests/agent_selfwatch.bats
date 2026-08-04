@@ -49,7 +49,12 @@ SCRIPT_DIR="$PROJECT_ROOT"
 tmux() {
     echo "tmux $*" >> "$MOCK_LOG"
     if echo "$*" | grep -q "capture-pane"; then
-        echo "${MOCK_CAPTURE_PANE:-}"
+        # cmd_415b confirm_wait_guard: capture-pane応答が空だと「確認待ちかも
+        # しれぬ」側へ倒れ、send-keysが素通ししなくなる(§3-2)。本ファイルの
+        # 既存試験はconfirm_wait_guardの挙動を主眼としておらぬため、通常
+        # プロンプトに見える無難な既定値を返す(guard関連の試験は
+        # test_confirm_wait_guard.batsに分離)。
+        echo "${MOCK_CAPTURE_PANE:-❯ }"
         return 0
     fi
     if echo "$*" | grep -q "send-keys"; then

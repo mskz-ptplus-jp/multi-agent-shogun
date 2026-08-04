@@ -15,12 +15,24 @@ set -euo pipefail
 # 「無駄なforkを避ける早見」にすぎず、万一その早見が競合で外れても
 # (「居ない」と見えたのに実は居た)、起こる害は「すぐ死ぬ子が一つ生まれる」
 # だけであり実害は無い(設計書§2-1の費用評価と同じ理屈)。
+#
+# 数えて*検める*時も同じである。`pgrep -f`は観測者自身の
+# コマンド行を数えてしまう(2026-08-04、将軍・軍師が同日に
+# この罠へ落ちた実例あり)。正しくは`/proc/{pid}/cmdline`を読み、
+# argvの要素として当該スクリプトを持ち、かつcwdが本リポジトリ
+# であるものだけを数えよ。
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
 
 source "$SCRIPT_DIR/lib/agent_registry.sh"
 source "$SCRIPT_DIR/lib/watcher_lock.sh"
+
+# ─── 鍵が先、仕事は後 (cmd_415)。本プロセス自身も自己排他の対象とする ───
+if ! watcher_lock_acquire "watcher_supervisor"; then
+    echo "[$(date '+%F %T')] [SKIP] watcher_supervisor は既に走っておる。退く。" >&2
+    exit 0
+fi
 
 mkdir -p logs queue/inbox run/watchers
 
@@ -60,7 +72,7 @@ start_watcher_if_missing() {
     fi
 
     cli=$(tmux show-options -p -t "$pane" -v @agent_cli 2>/dev/null || echo "codex")
-    nohup bash scripts/inbox_watcher.sh "$agent" "$pane" "$cli" >> "$log_file" 2>&1 &
+    nohup bash scripts/inbox_watcher.sh "$agent" "$pane" "$cli" >> "$log_file" 2>&1 {WATCHER_LOCK_FD}>&- &
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [START] inbox_watcher launch attempted for ${agent} pane=${pane} PID=$! (self-excludes via flock if a watcher for this agent is already alive)" >&2
 }
 
@@ -92,28 +104,79 @@ start_stall_watcher_if_missing() {
     if watcher_lock_is_held "stall_watcher"; then
         return 0
     fi
-    nohup bash "$SCRIPT_DIR/scripts/stall_watcher.sh" >> "$SCRIPT_DIR/logs/stall_watcher.log" 2>&1 &
+    nohup bash "$SCRIPT_DIR/scripts/stall_watcher.sh" >> "$SCRIPT_DIR/logs/stall_watcher.log" 2>&1 {WATCHER_LOCK_FD}>&- &
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] [START] stall_watcher launch attempted PID=$! (self-excludes via flock if already alive)" >&2
+}
+
+# cmd_417: 全軍手空き空転見張り。stall_watcher と同じく agent 単位ではなく
+# 単一の常駐プロセス。起動の可否判断は watcher_lock_is_held による早見(cmd_415)。
+# ──【注】主ループから呼ぶ(178行目)。起動そのものはD006に
+# 当たらぬ(何も落とさぬゆえ)。ただし本呼び出しが効くのは、
+# 殿が watcher_supervisor を上げ直された時からである(OBS-2)。
+# 上げ直しはプロセスを落とす操作を含むゆえ、殿の御手による。
+start_idle_watcher_if_missing() {
+    if watcher_lock_is_held "idle_watcher"; then
+        return 0
+    fi
+    nohup bash "$SCRIPT_DIR/scripts/idle_watcher.sh" >> "$SCRIPT_DIR/logs/idle_watcher.log" 2>&1 {WATCHER_LOCK_FD}>&- &
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [START] idle_watcher launch attempted PID=$! (self-excludes via flock if already alive)" >&2
 }
 
 # ─── cmd_415 §2-2: 重複見張りの検知(知らせるのみ・止めぬ・D006) ───
 # flockの仕掛けそのものが重複を生まぬはずだが、「生まれぬはず」を信じ切らず、
-# 安全網として実プロセス数を数える。他クローンを巻き込まぬため、pgrepの
-# 命中に加えて /proc/{pid}/cwd が本プロジェクトの絶対パスと一致するものだけを
-# 数える(argvが相対パスで記録される場合があり、文字列一致だけでは他クローン
-# を巻き込みうるため。cwdはプロセスの実際の起点であり、記法の揺れに依らぬ)。
+# 安全網として実プロセス数を数える。他クローンを巻き込まぬため、/proc/{pid}/cmdline
+# のargv要素を直接照合し、かつ /proc/{pid}/cwd が本プロジェクトの絶対パスと
+# 一致するものだけを数える(pgrep -fは観測者自身のコマンド行まで拾う罠が
+# あるため用いぬ。cmd_417実装直後に家老が実例で発見・是正した。詳細は
+# count_project_inbox_watchers関数のコメントを見よ)。
 DUP_CHECK_INTERVAL_TICKS="${DUP_CHECK_INTERVAL_TICKS:-12}"  # 5秒巡回×12 ≈ 60秒に1回
 DUP_NOTIFY_COOLDOWN_SEC="${DUP_NOTIFY_COOLDOWN_SEC:-1800}"  # 連投防止: 30分
 
+# cmd_417の重複検知自体がpgrep -fの罠に落ちた実例(2026-08-04、家老が発見・
+# 検証済み)を受け、pgrep -fによる文字列一致をやめ、/proc/*/cmdlineの
+# argv要素を直接照合する形へ改めた(context/cmd420_restart_watchers_design.md
+# §3-2と同じ考え方: (a) argv[0]のbasenameがbash/sh/dash、(b) いずれかの
+# argv要素のbasenameがinbox_watcher.shに一致し、その直後の要素がagent名と
+# 完全一致、(c) cwdがSCRIPT_DIRに一致——の三条件をすべて満たすものだけを数える)。
 count_project_inbox_watchers() {
     local agent="$1"
     local cnt=0
-    local pid cwd
-    while IFS= read -r pid; do
-        [ -z "$pid" ] && continue
+    local cmdline_file pid interp arg_basename found_script found_agent i cwd
+    local args
+    for cmdline_file in /proc/[0-9]*/cmdline; do
+        [ -r "$cmdline_file" ] || continue
+        pid="${cmdline_file#/proc/}"
+        pid="${pid%/cmdline}"
+
+        args=()
+        while IFS= read -r -d '' arg; do
+            args+=("$arg")
+        done < "$cmdline_file"
+        [ "${#args[@]}" -lt 3 ] && continue
+
+        interp=$(basename -- "${args[0]}")
+        case "$interp" in
+            bash|sh|dash) ;;
+            *) continue ;;
+        esac
+
+        found_script=0
+        found_agent=0
+        for ((i = 1; i < ${#args[@]}; i++)); do
+            arg_basename=$(basename -- "${args[$i]}" 2>/dev/null || echo "")
+            if [ "$arg_basename" = "inbox_watcher.sh" ]; then
+                found_script=1
+                if [ "$((i + 1))" -lt "${#args[@]}" ] && [ "${args[$((i + 1))]}" = "$agent" ]; then
+                    found_agent=1
+                fi
+                break
+            fi
+        done
+        [ "$found_script" -eq 1 ] && [ "$found_agent" -eq 1 ] || continue
+
         cwd=$(readlink -f "/proc/${pid}/cwd" 2>/dev/null || echo "")
         [ "$cwd" = "$SCRIPT_DIR" ] && cnt=$((cnt + 1))
-    done < <(pgrep -f "inbox_watcher.sh ${agent} " 2>/dev/null)
+    done
     echo "$cnt"
 }
 
@@ -163,6 +226,7 @@ _tick=0
 while true; do
     start_all_watchers
     start_stall_watcher_if_missing
+    start_idle_watcher_if_missing
     _tick=$((_tick + 1))
     if [ "$((_tick % DUP_CHECK_INTERVAL_TICKS))" -eq 0 ]; then
         check_watcher_duplicates || true

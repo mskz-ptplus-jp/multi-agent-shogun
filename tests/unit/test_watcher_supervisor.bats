@@ -46,6 +46,13 @@ MOCK
     chmod +x "$TEST_TMP/scripts/inbox_write.sh"
 
     MOCK_PANE_EXISTS=0
+
+    # 本番では watcher_supervisor.sh 冒頭の watcher_lock_acquire
+    # (lib/watcher_lock.sh) が WATCHER_LOCK_FD を必ず有効なfdへ
+    # 割り当ててから start_watcher_if_missing 等を呼ぶ。ここでも同じ
+    # 前提を再現する(未設定のままだと `{WATCHER_LOCK_FD}>&-` が
+    # "ambiguous redirect" で落ち、nohup 呼び出しそのものが起きぬ)。
+    exec {WATCHER_LOCK_FD}>>"$TEST_TMP/dummy_watcher_lock_fd.lock"
 }
 
 teardown() {

@@ -121,7 +121,11 @@ export IDLE_FLAG_DIR="$TEST_TMPDIR"
 tmux() {
     echo "tmux \$*" >> "$MOCK_LOG"
     if echo "\$*" | grep -q "capture-pane"; then
-        echo "\${MOCK_CAPTURE_PANE:-}"
+        # cmd_415b confirm_wait_guard: empty capture-pane is treated as "maybe
+        # awaiting confirmation" and blocks send-keys (§3-2, fail toward not
+        # sending). Give tests that don't care about confirm-wait detection a
+        # benign default; tests that do set their own MOCK_CAPTURE_PANE.
+        echo "\${MOCK_CAPTURE_PANE:-❯ }"
         return 0
     fi
     if echo "\$*" | grep -q "send-keys"; then

@@ -224,6 +224,158 @@ estimated_tokens: $ESTIMATED_TOKENS_TOTAL
 EOF
 }
 
+# ═══════════════════════════════════════════════════════════════
+# confirm_wait_guard (cmd_415b) — 確認待ちpaneへnudgeを飛ばさぬ仕掛け
+# ═══════════════════════════════════════════════════════════════
+# 設計: context/cmd415b_confirm_wait_nudge_design.md
+#
+# agent_is_busy() はフラグファイル1つで決まり、確認待ちの間も「idle」
+# を返す(設計書§1実測)。ゆえにこの見張りは別の目でpaneを見る——
+# capture-paneで末尾を取り、番号つき選択肢や問いかけの型に当ててから
+# でなければ send-keys を打たぬ。判じ切れねば打たぬ側へ倒す(§3-2)。
+#
+# Environment overrides (試験用。本番では未設定):
+#   __CONFIRM_GUARD_SETTINGS_FILE — config/settings.yaml の差し替え
+#   __CONFIRM_GUARD_INBOX_WRITE   — inbox_write.sh の差し替え
+# ═══════════════════════════════════════════════════════════════
+
+CONFIRM_GUARD_SETTINGS_FILE="${__CONFIRM_GUARD_SETTINGS_FILE:-${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/config/settings.yaml}"
+# __INBOX_WATCHER_TESTING__=1下で明示の差し替えが無ければ空のままとする
+# (notify_karo_if_needed側で「空なら送らぬ」に倒す)。本番の
+# scripts/inbox_write.sh へ既定で解決してしまうと、confirm_wait_guardを
+# 知らぬ既存の試験(本ファイルをtesting modeでsourceするだけの他batsたち)
+# が本物のqueue/inbox/karo.yamlへ誤って書き込んでしまう
+# (2026-08-03実例: test_send_wakeup.bats・test_idle_flag.bats経由で
+# 本番karoの受信箱を汚した)。
+if [ -n "${__CONFIRM_GUARD_INBOX_WRITE:-}" ]; then
+    CONFIRM_GUARD_INBOX_WRITE="$__CONFIRM_GUARD_INBOX_WRITE"
+elif [ "${__INBOX_WATCHER_TESTING__:-}" = "1" ]; then
+    CONFIRM_GUARD_INBOX_WRITE=""
+else
+    CONFIRM_GUARD_INBOX_WRITE="${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/scripts/inbox_write.sh"
+fi
+
+# 連続で打てなんだ回数(safe_send_keysが検知するたび+1、打てれば0へ戻す)
+CONFIRM_SKIP_COUNT=${CONFIRM_SKIP_COUNT:-0}
+# 家老へ最後に知らせた時刻(連投防止)
+CONFIRM_LAST_NOTIFIED_AT=${CONFIRM_LAST_NOTIFIED_AT:-0}
+
+# 毎巡回ごとに読み直す。enabled: false を再起動なしで即座に効かせるため
+# (stall_watcher.sh の load_config() と同じ考え)。
+load_confirm_wait_guard_config() {
+    __CWG_SETTINGS_FILE="$CONFIRM_GUARD_SETTINGS_FILE" python3 -c "
+import os, yaml
+
+path = os.environ['__CWG_SETTINGS_FILE']
+try:
+    with open(path) as f:
+        data = yaml.safe_load(f) or {}
+except Exception:
+    data = {}
+cfg = (data.get('confirm_wait_guard') or {}) or {}
+
+enabled = cfg.get('enabled', True)
+lines = cfg.get('capture_lines', 12)
+notify_after = cfg.get('notify_after', 3)
+notify_interval = cfg.get('notify_interval_sec', 1800)
+
+print('CONFIRM_GUARD_ENABLED=' + ('1' if enabled else '0'))
+print('CONFIRM_GUARD_CAPTURE_LINES=' + str(int(lines)))
+print('CONFIRM_GUARD_NOTIFY_AFTER=' + str(int(notify_after)))
+print('CONFIRM_GUARD_NOTIFY_INTERVAL_SEC=' + str(int(notify_interval)))
+" 2>/dev/null || true
+}
+
+# ─── 打ってよいpaneか検める(確認待ちなら打たぬ) ───
+# 戻り値0 = 確認待ちと見た(打つな)。戻り値1 = 確認待ちではない(打ってよい)。
+pane_awaits_confirmation() {
+    if [ "${CONFIRM_GUARD_ENABLED:-1}" != "1" ]; then
+        return 1  # kill switch: 検査ごと素通し
+    fi
+
+    local lines="${CONFIRM_GUARD_CAPTURE_LINES:-12}"
+    local tail
+    # `|| true` は必須: set -e 下で `tail=$(失敗するコマンド)` は代入文全体の
+    # 終了statusが非0になり、直後の判定に達する前にwatcherごと落ちる
+    # (代入はexit trapの盾にならぬ、bashの既知の落とし穴)。取れねば
+    # $tailが空になるだけにして、次のif一本で「危うい」側へ倒す(§3-2)。
+    tail=$(timeout 2 tmux capture-pane -p -t "$PANE_TARGET" -S "-${lines}" 2>/dev/null) || true
+    if [ -z "$tail" ]; then
+        CONFIRM_GUARD_LAST_REASON="capture-pane失敗または空"
+        return 0  # 取れねば・空でも「危うい」側へ倒す(§3-2)
+    fi
+
+    # 番号つき選択肢が2行以上(1. Yes / 2. No のような並び)、かつ
+    # 少なくとも1行に選択カーソル(❯/>)が付いておるか。
+    # カーソルまで求める理由: 単なる「数字.空白」の並びだけでは、組織図
+    # 抽出が吐く箇条書き(例: 1. 総代会 / 2. 理事会)と見分けがつかぬ
+    # (設計書§4-4「誤検知の否定」)。実際の対話的選択肢は選ばれておる行に
+    # 必ずカーソルが付くが、地の文の箇条書きには付かぬ。これで両者を
+    # 分かつ(問いかけ・危険告知の型は別枝でカーソル無しでも捕まえる)。
+    local n cursor_n
+    n=$(printf '%s\n' "$tail" | grep -cE '^[[:space:]]*[❯>]?[[:space:]]*[0-9]+\.[[:space:]]')
+    cursor_n=$(printf '%s\n' "$tail" | grep -cE '^[[:space:]]*[❯>][[:space:]]*[0-9]+\.[[:space:]]')
+    if [ "${n:-0}" -ge 2 ] && [ "${cursor_n:-0}" -ge 1 ]; then
+        CONFIRM_GUARD_LAST_REASON="番号つき選択肢${n}行(カーソルあり)"
+        return 0
+    fi
+
+    # 問いかけ・危険の告知
+    if printf '%s\n' "$tail" | grep -qiE 'do you want to|proceed\?|\(y/n\)|\[y/n\]|よろしいですか|続行しますか|destructive|this will permanently|取り返しがつきませぬ'; then
+        CONFIRM_GUARD_LAST_REASON="問いかけの型"
+        return 0
+    fi
+
+    return 1
+}
+
+# ─── 家老へ知らせる(連続notify_after回打てなんだら・連投せぬ) ───
+notify_karo_if_needed() {
+    # testing modeで明示の差し替えが無ければ CONFIRM_GUARD_INBOX_WRITE は
+    # 空(上の初期化を見よ)。空なら本物のqueueへは一切触れず、静かに退く。
+    [ -n "${CONFIRM_GUARD_INBOX_WRITE:-}" ] || return 0
+
+    local notify_after="${CONFIRM_GUARD_NOTIFY_AFTER:-3}"
+    [ "${CONFIRM_SKIP_COUNT:-0}" -ge "$notify_after" ] || return 0
+
+    local now interval
+    now=$(date +%s)
+    interval="${CONFIRM_GUARD_NOTIFY_INTERVAL_SEC:-1800}"
+    if [ "${CONFIRM_LAST_NOTIFIED_AT:-0}" -gt 0 ] && [ "$((now - CONFIRM_LAST_NOTIFIED_AT))" -lt "$interval" ]; then
+        return 0  # 連投防止
+    fi
+
+    local body_file
+    body_file="$(mktemp "${TMPDIR:-/tmp}/confirm_wait_guard_${AGENT_ID}_XXXXXX.txt")"
+    cat > "$body_file" <<EOF
+【確認待ちの疑い】${AGENT_ID} のpaneが確認待ちと見える。伝令を留めておる
+(連続 ${CONFIRM_SKIP_COUNT} 回、打たずに控えた)。
+
+見張りは「疑い」を申し上げるのみで、断定はせぬ。画面をご覧の上、
+ご判断されたい。
+EOF
+    bash "$CONFIRM_GUARD_INBOX_WRITE" karo --body-file "$body_file" report_received confirm_wait_guard
+    rm -f "$body_file"
+    CONFIRM_LAST_NOTIFIED_AT=$now
+}
+
+# ─── send-keysを打つ経路すべてがこれを通る(§3-1) ───
+# 通常nudge・エスカレーションのC-u/clear/Enter含む、全て。
+safe_send_keys() {
+    if pane_awaits_confirmation; then
+        CONFIRM_SKIP_COUNT=$((CONFIRM_SKIP_COUNT + 1))
+        echo "[$(date)] [SKIP] ${AGENT_ID} は確認待ちと見た(${CONFIRM_GUARD_LAST_REASON:-?})。打たぬ(連続 ${CONFIRM_SKIP_COUNT} 回目)" >&2
+        notify_karo_if_needed
+        return 1
+    fi
+    CONFIRM_SKIP_COUNT=0
+    # `|| true` を付けぬ: 呼び出し元(send_wakeupの再試行判定等)が本物の
+    # tmux失敗を`if ! safe_send_keys ...`で検めておる。ここで揉み消すと
+    # 再試行が働かぬ。素通しの呼び出し側(バルク書き換えで生成した箇所)は
+    # 各々が既に`safe_send_keys ... || true`の形でset -eから守っておる。
+    timeout 5 tmux send-keys -t "$PANE_TARGET" "$@" 2>/dev/null
+}
+
 disable_normal_nudge() {
     # Phase 2+: suppress nudge ONLY when agent is busy.
     # If agent is idle, nudge is needed (stop hook won't fire for idle agents).
@@ -566,13 +718,13 @@ send_cli_command() {
                 fi
                 echo "[$(date)] [SEND-KEYS] Codex /clear→/new: starting new conversation for $AGENT_ID" >&2
                 # Dismiss suggestion UI first (typing "x" clears autocomplete prompt)
-                timeout 5 tmux send-keys -t "$PANE_TARGET" "x" 2>/dev/null || true
+                safe_send_keys "x" || true
                 sleep 0.3
-                timeout 5 tmux send-keys -t "$PANE_TARGET" C-u 2>/dev/null || true
+                safe_send_keys C-u || true
                 sleep 0.3
-                timeout 5 tmux send-keys -t "$PANE_TARGET" "/new" 2>/dev/null || true
+                safe_send_keys "/new" || true
                 sleep 0.3
-                timeout 5 tmux send-keys -t "$PANE_TARGET" Enter 2>/dev/null || true
+                safe_send_keys Enter || true
                 sleep 3
                 # Send startup prompt immediately (don't defer to context-reset cycle)
                 send_startup_prompt
@@ -592,11 +744,11 @@ send_cli_command() {
                     return 0
                 fi
                 echo "[$(date)] [SEND-KEYS] OpenCode /new for clear_command: starting new conversation for $AGENT_ID" >&2
-                timeout 5 tmux send-keys -t "$PANE_TARGET" C-u 2>/dev/null || true
+                safe_send_keys C-u || true
                 sleep 0.3
-                timeout 5 tmux send-keys -t "$PANE_TARGET" "/new" 2>/dev/null || true
+                safe_send_keys "/new" || true
                 sleep 0.3
-                timeout 5 tmux send-keys -t "$PANE_TARGET" Enter 2>/dev/null || true
+                safe_send_keys Enter || true
                 sleep 3
                 NEW_CONTEXT_SENT=1
                 return 0
@@ -610,11 +762,11 @@ send_cli_command() {
             # Copilot: /clearはCtrl-C+再起動, /model非対応→スキップ
             if [[ "$cmd" == "/clear" ]]; then
                 echo "[$(date)] [SEND-KEYS] Copilot /clear: sending Ctrl-C + restart for $AGENT_ID" >&2
-                timeout 5 tmux send-keys -t "$PANE_TARGET" C-c 2>/dev/null || true
+                safe_send_keys C-c || true
                 sleep 2
-                timeout 5 tmux send-keys -t "$PANE_TARGET" "copilot --yolo" 2>/dev/null || true
+                safe_send_keys "copilot --yolo" || true
                 sleep 0.3
-                timeout 5 tmux send-keys -t "$PANE_TARGET" Enter 2>/dev/null || true
+                safe_send_keys Enter || true
                 sleep 3
                 return 0
             fi
@@ -631,9 +783,9 @@ send_cli_command() {
                     return 0
                 fi
                 echo "[$(date)] [SEND-KEYS] Cursor /clear→/new-chat: starting new conversation for $AGENT_ID" >&2
-                timeout 5 tmux send-keys -t "$PANE_TARGET" "/new-chat" 2>/dev/null || true
+                safe_send_keys "/new-chat" || true
                 sleep 0.3
-                timeout 5 tmux send-keys -t "$PANE_TARGET" Enter 2>/dev/null || true
+                safe_send_keys Enter || true
                 sleep 3
                 NEW_CONTEXT_SENT=1
                 return 0
@@ -652,17 +804,17 @@ send_cli_command() {
     # Clear stale input first, then send command (text and Enter separated for Codex TUI)
     # Codex CLI: C-c when idle causes CLI to exit — skip it
     if [[ "$effective_cli" != "codex" ]]; then
-        timeout 5 tmux send-keys -t "$PANE_TARGET" C-c 2>/dev/null || true
+        safe_send_keys C-c || true
         sleep 0.5
     fi
-    timeout 5 tmux send-keys -t "$PANE_TARGET" "$actual_cmd" 2>/dev/null || true
+    safe_send_keys "$actual_cmd" || true
     # /clear needs longer gap before Enter — CLI prompt may not be ready at 0.3s
     if [[ "$actual_cmd" == "/clear" || "$actual_cmd" == "/new" ]]; then
         sleep 1.0
     else
         sleep 0.3
     fi
-    timeout 5 tmux send-keys -t "$PANE_TARGET" Enter 2>/dev/null || true
+    safe_send_keys Enter || true
 
     # /clear needs extra wait time before follow-up
     if [[ "$actual_cmd" == "/clear" ]]; then
@@ -710,14 +862,14 @@ send_startup_prompt() {
     echo "[$(date)] [STARTUP] Sending startup prompt to $AGENT_ID (${effective_cli}): ${startup_prompt:0:80}..." >&2
     # Dismiss suggestion UI, then send startup prompt
     if [[ "$effective_cli" != "opencode" ]]; then
-        timeout 5 tmux send-keys -t "$PANE_TARGET" "x" 2>/dev/null || true
+        safe_send_keys "x" || true
         sleep 0.3
-        timeout 5 tmux send-keys -t "$PANE_TARGET" C-u 2>/dev/null || true
+        safe_send_keys C-u || true
         sleep 0.3
     fi
-    timeout 5 tmux send-keys -l -t "$PANE_TARGET" "$startup_prompt" 2>/dev/null || true
+    safe_send_keys -l "$startup_prompt" || true
     sleep 0.3
-    timeout 5 tmux send-keys -t "$PANE_TARGET" Enter 2>/dev/null || true
+    safe_send_keys Enter || true
     STARTUP_PROMPT_SENT=1
 }
 
@@ -761,16 +913,16 @@ send_context_reset() {
     if [[ "$effective_cli" == "codex" || "$effective_cli" == "opencode" || "$effective_cli" == "cursor" ]]; then
         # Dismiss suggestion UI (Codex only) + send reset command
         if [[ "$effective_cli" == "codex" ]]; then
-            timeout 5 tmux send-keys -t "$PANE_TARGET" "x" 2>/dev/null || true
+            safe_send_keys "x" || true
             sleep 0.3
         fi
         if [[ "$effective_cli" != "cursor" ]]; then
-            timeout 5 tmux send-keys -t "$PANE_TARGET" C-u 2>/dev/null || true
+            safe_send_keys C-u || true
             sleep 0.3
         fi
-        timeout 5 tmux send-keys -t "$PANE_TARGET" "$reset_cmd" 2>/dev/null || true
+        safe_send_keys "$reset_cmd" || true
         sleep 0.3
-        timeout 5 tmux send-keys -t "$PANE_TARGET" Enter 2>/dev/null || true
+        safe_send_keys Enter || true
         sleep 3
         # Codex: send startup prompt (agent has no auto-loaded instructions).
         # OpenCode: skip — agent definition is auto-loaded via --agent flag.
@@ -782,10 +934,10 @@ send_context_reset() {
 
     # Non-Codex CLIs: send /clear and wait for idle
     # Send the command (text and Enter separated for TUI compatibility)
-    timeout 5 tmux send-keys -t "$PANE_TARGET" "$reset_cmd" 2>/dev/null || true
+    safe_send_keys "$reset_cmd" || true
     # Longer gap for /clear — CLI prompt rendering needs time
     sleep 1.0
-    timeout 5 tmux send-keys -t "$PANE_TARGET" Enter 2>/dev/null || true
+    safe_send_keys Enter || true
     # Mark /clear timestamp so agent_is_busy() treats it as busy during processing
     if [[ "$reset_cmd" == "/clear" ]]; then
         LAST_CLEAR_TS=$(date +%s)
@@ -931,9 +1083,9 @@ send_wakeup() {
     local effective_cli_for_nudge
     effective_cli_for_nudge=$(get_effective_cli_type)
     if [[ "$effective_cli_for_nudge" == "codex" ]]; then
-        timeout 5 tmux send-keys -t "$PANE_TARGET" "x" 2>/dev/null || true
+        safe_send_keys "x" || true
         sleep 0.3
-        timeout 5 tmux send-keys -t "$PANE_TARGET" C-u 2>/dev/null || true
+        safe_send_keys C-u || true
         sleep 0.3
     fi
 
@@ -942,16 +1094,16 @@ send_wakeup() {
     local attempt=0
     while [ $attempt -le $max_retries ]; do
         # C-u で行をクリア
-        timeout 5 tmux send-keys -t "$PANE_TARGET" C-u 2>/dev/null || true
+        safe_send_keys C-u || true
         sleep 0.3
         # nudge 送信
-        if ! timeout 5 tmux send-keys -t "$PANE_TARGET" "$nudge" 2>/dev/null; then
+        if ! safe_send_keys "$nudge"; then
             echo "[$(date)] WARNING: send-keys nudge failed for $AGENT_ID (attempt $((attempt+1)))" >&2
             attempt=$((attempt+1))
             continue
         fi
         sleep 0.3
-        timeout 5 tmux send-keys -t "$PANE_TARGET" Enter 2>/dev/null || true
+        safe_send_keys Enter || true
         sleep 0.5
         if [[ "$effective_cli_for_nudge" == "codex" ]]; then
             # Codex echoes submitted text in the transcript; seeing inboxN after
@@ -965,7 +1117,7 @@ send_wakeup() {
         if echo "$pane_content" | grep -qF "$nudge"; then
             # nudgeテキストが残存 → 送信失敗 → C-u クリアしてリトライ
             echo "[$(date)] WARNING: nudge text still visible in pane, retrying (attempt $((attempt+1)))" >&2
-            timeout 5 tmux send-keys -t "$PANE_TARGET" C-u 2>/dev/null || true
+            safe_send_keys C-u || true
             sleep 0.3
             attempt=$((attempt+1))
             continue
@@ -1038,15 +1190,15 @@ send_wakeup_with_escape() {
 
     echo "[$(date)] [SEND-KEYS] ESCALATION Phase 2: Escape×2 + nudge for $AGENT_ID (cli=$effective_cli)" >&2
     # Escape×2 to exit any mode
-    timeout 5 tmux send-keys -t "$PANE_TARGET" Escape Escape 2>/dev/null || true
+    safe_send_keys Escape Escape || true
     sleep 0.5
     if [[ "$effective_cli" == "copilot" || "$effective_cli" == "kimi" ]]; then
-        timeout 5 tmux send-keys -t "$PANE_TARGET" C-c 2>/dev/null || true
+        safe_send_keys C-c || true
         sleep 0.5
     fi
-    if timeout 5 tmux send-keys -t "$PANE_TARGET" "$nudge" 2>/dev/null; then
+    if safe_send_keys "$nudge"; then
         sleep 0.3
-        timeout 5 tmux send-keys -t "$PANE_TARGET" Enter 2>/dev/null || true
+        safe_send_keys Enter || true
         echo "[$(date)] Escape+nudge sent to $AGENT_ID (${unread_count} unread, cli=$effective_cli)" >&2
         return 0
     fi
@@ -1058,6 +1210,10 @@ send_wakeup_with_escape() {
 # ─── Process cycle ───
 process_unread() {
     local trigger="${1:-event}"
+
+    # 毎巡回読み直す — confirm_wait_guard の enabled: false を
+    # 再起動なしで即座に効かせるため
+    eval "$(load_confirm_wait_guard_config)"
 
     # summary-first: unread_count fast-path (Phase 2/3 optimization)
     # unread_count fast-path lets us skip expensive full reads when idle.
@@ -1081,7 +1237,7 @@ process_unread() {
             if [ "$AGENT_ID" = "shogun" ] && pane_is_active; then
                 : # Lord may be typing — skip C-u
             else
-                timeout 2 tmux send-keys -t "$PANE_TARGET" C-u 2>/dev/null || true
+                safe_send_keys C-u || true
             fi
         fi
         return 0
@@ -1292,7 +1448,7 @@ for s in data.get('specials', []):
             if [ "$AGENT_ID" = "shogun" ] && pane_is_active; then
                 : # Lord may be typing — skip C-u
             else
-                timeout 2 tmux send-keys -t "$PANE_TARGET" C-u 2>/dev/null || true
+                safe_send_keys C-u || true
             fi
         fi
     fi
