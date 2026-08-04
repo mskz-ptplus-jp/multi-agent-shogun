@@ -276,6 +276,16 @@ The project uses a three-tier testing strategy:
 ### Running Tests
 
 ```bash
+# First time only: initialize the bats-assert / bats-support submodules
+# (tests/test_helper/bats-assert, tests/test_helper/bats-support).
+# NOTE: `make install-deps` alone does NOT reliably do this — a plain
+# `git clone` of this repo already creates empty
+# tests/test_helper/bats-{assert,support}/ placeholder directories, so
+# install-deps's `[ ! -d ... ]` guard sees "exists" and skips the real
+# `git clone`, leaving the submodules uninitialized. Any bats file that
+# `load`s these helpers then fails at collection, before any test runs.
+git submodule update --init --recursive
+
 # Install test dependencies (first time only)
 make install-deps
 

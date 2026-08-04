@@ -123,6 +123,7 @@ scripts/seo_qc.sh
 !scripts/mcp_health_check.sh
 !scripts/restart_watchers.sh
 !scripts/dashboard_freshness_check.py
+!scripts/report_integrity_check.py
 
 
 # SayTask (sample template only, not actual data)
